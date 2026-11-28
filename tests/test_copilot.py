@@ -5,6 +5,7 @@ import copy
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import copilot_explainer as copilot  # noqa: E402
+
+REAL_LLM_SUMMARY = copilot._llm_summary
 
 CHECKPOINTS = json.loads((ROOT / "fixtures" / "sample_analysis.json").read_text(encoding="utf-8"))["checkpoints"]
 
@@ -29,7 +32,7 @@ def offline(monkeypatch):
     def no_network(report):
         raise ConnectionError("réseau interdit dans les tests")
 
-    monkeypatch.setattr(copilot, "_llm_rewrite", no_network)
+    monkeypatch.setattr(copilot, "_llm_summary", no_network)
 
 
 def test_report_quotes_metrics_verbatim():
@@ -77,56 +80,75 @@ def test_sar_content():
     assert copilot.build_sar({**c, "as_of_ms": 123})["generated_from_as_of_ms"] == 123
 
 
+def with_summary(monkeypatch, summary: str) -> str:
+    monkeypatch.setattr(copilot, "_llm_summary", lambda report: summary)
+    return copilot.explain_cluster(cluster(), use_llm=True)
+
+
+def template() -> str:
+    return copilot.explain_cluster(cluster(), use_llm=False)
+
+
 def test_llm_failure_falls_back_to_template():
-    c = cluster()
-    assert copilot.explain_cluster(c, use_llm=True) == copilot.explain_cluster(c, use_llm=False)
+    report = copilot.explain_cluster(cluster(), use_llm=True)
+    assert report == template()
+    assert copilot.LLM_HEADING not in report
 
 
 def test_llm_is_used_only_when_a_key_is_present(monkeypatch):
-    c = cluster()
     calls = []
-
-    def faithful(report):
-        calls.append(report)
-        return "Reformulation.\n" + report
-
-    monkeypatch.setattr(copilot, "_llm_rewrite", faithful)
-    copilot.explain_cluster(c)
+    monkeypatch.setattr(copilot, "_llm_summary", lambda report: calls.append(report) or "Synthèse.")
+    copilot.explain_cluster(cluster())
     assert not calls
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
-    assert copilot.explain_cluster(c).startswith("Reformulation.")
+    assert copilot.LLM_HEADING in copilot.explain_cluster(cluster())
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("tamper", [
-    lambda r: r + "\nLe montant blanchi atteint 999999 KAS.",
-    lambda r: r.replace("411.1", "400"),
-    lambda r: r + "\nAdresse liée : kaspa:qinventee",
+def test_summary_is_added_after_the_untouched_report(monkeypatch):
+    # L'ordre des nombres est libre : une reformulation honnête est acceptée.
+    summary = "En 300 ms, 9724.14 KAS ont été dispersés vers 24 adresses."
+    report = with_summary(monkeypatch, summary)
+    assert report.startswith(template())
+    added = report[len(template()):]
+    assert copilot.LLM_HEADING in added and copilot.LLM_WARNING in added and summary in added
+
+
+@pytest.mark.parametrize("summary", [
+    "Le montant blanchi atteint 999999 KAS.",
+    "Adresse liée : kaspa:qinventee.",
+    "Première ligne.\n### Limites",
+    "| tableau |",
+    "mot " * 400,
+], ids=["number", "address", "multiline", "table", "too-long"])
+def test_unacceptable_summary_is_dropped(monkeypatch, summary):
+    assert with_summary(monkeypatch, summary) == template()
+
+
+@pytest.mark.parametrize("stop_reason, text, expected", [
+    ("end_turn", " Synthèse. ", "Synthèse."),
+    ("max_tokens", "Synth", None),
+    ("refusal", "", None),
+    ("end_turn", "", None),
 ])
-def test_unfaithful_rewrite_is_rejected(monkeypatch, tamper):
-    c = cluster()
-    monkeypatch.setattr(copilot, "_llm_rewrite", tamper)
-    assert copilot.explain_cluster(c, use_llm=True) == copilot.explain_cluster(c, use_llm=False)
+def test_llm_call_and_response_handling(monkeypatch, stop_reason, text, expected):
+    """Exécute le vrai `_llm_summary` avec un faux SDK (aucun appel réseau)."""
+    seen = {}
+    block = SimpleNamespace(type="text", text=text)
 
+    def create(**kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(stop_reason=stop_reason, content=[block])
 
-def _swap_taint(report: str) -> str:
-    return report.replace("35.8 %", "@@").replace("77.39 %", "35.8 %").replace("@@", "77.39 %")
-
-
-@pytest.mark.parametrize("tamper", [
-    lambda r: r.replace("24 adresses fantômes", "1800 adresses fantômes"),
-    _swap_taint,
-    lambda r: r.split("### Limites")[0],
-    lambda r: r.replace("96.0 / 100", "/ 100"),
-    lambda r: r.replace("CRITICAL_SLEEPER_CELL", "CLEARED"),
-    lambda r: r + "\n999999. Montant blanchi.",
-], ids=["ghost-count", "swapped-taint", "no-limits", "no-score", "status", "leading-number"])
-def test_false_rewrites_are_rejected(monkeypatch, tamper):
-    c = cluster()
-    template = copilot.explain_cluster(c, use_llm=False)
-    assert tamper(template) != template
-    monkeypatch.setattr(copilot, "_llm_rewrite", tamper)
-    assert copilot.explain_cluster(c, use_llm=True) == template
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: client))
+    if expected is None:
+        with pytest.raises(RuntimeError):
+            REAL_LLM_SUMMARY("rapport")
+    else:
+        assert REAL_LLM_SUMMARY("rapport") == expected
+    assert seen["model"] == copilot.LLM_MODEL
+    assert seen["messages"] == [{"role": "user", "content": "rapport"}]
 
 
 def test_single_wake_is_not_called_coordination():

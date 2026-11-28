@@ -1,9 +1,9 @@
 """Copilote de SilentDAG : rapport explicable et pré-SAR à partir d'un `ClusterMetrics`.
 
-Règle « No AI Slop » : tout est calculé et décidé en amont. Le rapport est produit
-par des gabarits déterministes ; le LLM, optionnel, ne fait que le reformuler. Sa
-sortie est rejetée (retour au gabarit) si la suite des nombres ou des adresses diffère
-de celle du gabarit, ou si le verdict, le statut, le tableau ou les limites changent.
+Règle « No AI Slop » : tout est calculé et décidé en amont. Le rapport officiel est
+toujours produit par des gabarits déterministes. Le LLM, optionnel, ajoute seulement
+un court paragraphe de synthèse, étiqueté comme non vérifié, sous `LLM_HEADING`.
+L'absence de ce titre signale à l'appelant que le LLM n'a pas contribué.
 """
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ LLM_MODEL = "claude-opus-5-5"
 NETWORK = "kaspa-mainnet"
 TYPOLOGY = "sleeper_cell_high_velocity_layering"
 LLM_TIMEOUT_S = 15.0
+LLM_HEADING = "### Synthèse générée par IA (non officielle)"
+LLM_WARNING = "_Texte non vérifié : seul le rapport ci-dessus fait foi._"
+LLM_MAX_CHARS = 900
 # Seuil de rédaction (pas de détection) : au-dessus, les montants sont présentés comme très dispersés.
 HIGH_ENTROPY = 0.9
 DISCLAIMER = (
@@ -34,14 +37,11 @@ VERDICTS = {
 }
 
 SYSTEM_PROMPT = (
-    "Tu reformules en français un rapport d'analyse on-chain destiné à un analyste conformité. "
-    "Tu ne calcules rien et tu ne décides rien. Recopie chaque nombre et chaque adresse exactement "
-    "comme dans le rapport source (même séparateur décimal, sans arrondi ni conversion d'unité), "
-    "dans le même ordre et le même nombre de fois, sans en ajouter ni en retirer. N'écris pas de "
-    "nombre en toutes lettres et ne numérote ni les listes ni les titres. Recopie à l'identique "
-    "le verdict, le statut, les lignes du tableau et le texte des limites. N'ajoute aucune hypothèse sur "
-    "l'identité ou les intentions des détenteurs. Conserve les sections, le tableau et la section "
-    "des limites. Réponds uniquement par le rapport en Markdown."
+    "Tu rédiges en français un court paragraphe de synthèse, de trois phrases au plus, à partir "
+    "d'un rapport d'analyse on-chain destiné à un analyste conformité. Tu ne calcules rien et tu "
+    "ne décides rien. Tout nombre cité est recopié exactement depuis le rapport, avec son unité. "
+    "N'écris pas de nombre en toutes lettres. N'ajoute aucune hypothèse sur l'identité ou les "
+    "intentions des détenteurs. Réponds uniquement par le paragraphe, sans titre, liste ni tableau."
 )
 
 _log = logging.getLogger(__name__)
@@ -154,36 +154,34 @@ def _template_report(cluster: ClusterMetrics) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Reformulation optionnelle par LLM
+# Synthèse optionnelle par LLM
 # --------------------------------------------------------------------------- #
 
 def _has_api_key() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
 
 
-def _numbers(text: str) -> list[str]:
-    """Nombres du texte, dans l'ordre de lecture, hors chiffres contenus dans les adresses."""
-    return _NUMBER_RE.findall(_ADDRESS_RE.sub(" ", text))
+def _numbers(text: str) -> set[str]:
+    """Nombres du texte, hors chiffres contenus dans les adresses."""
+    return set(_NUMBER_RE.findall(_ADDRESS_RE.sub(" ", text)))
 
 
-def _table_rows(text: str) -> list[str]:
-    return [line.strip() for line in text.splitlines() if line.strip().startswith("| `kaspa:")]
+def _is_acceptable(summary: str, report: str) -> bool:
+    """Filtre grossier : un seul court paragraphe, sans nombre ni adresse absents du rapport.
 
-
-def _is_faithful(rewrite: str, source: str, cluster: ClusterMetrics) -> bool:
-    """Vrai si la reformulation conserve toutes les données du gabarit, à leur place relative."""
-    required = [_verdict(cluster), cluster["status"], DISCLAIMER]
+    Il ne vérifie pas le sens (unité, négation, affirmation sans chiffre) : c'est pourquoi la
+    synthèse reste séparée du rapport officiel et étiquetée comme non vérifiée.
+    """
     return (
-        all(value in rewrite for value in required)
-        # Même suite : un nombre remplacé, déplacé, ajouté ou retiré est refusé.
-        and _numbers(rewrite) == _numbers(source)
-        and _ADDRESS_RE.findall(rewrite) == _ADDRESS_RE.findall(source)
-        # Lignes entières : un pourcentage reste lié à son adresse.
-        and _table_rows(rewrite) == [_exit_row(e) for e in cluster["exit_taint"]]
+        len(summary) <= LLM_MAX_CHARS
+        and "\n" not in summary
+        and not summary.startswith(("#", "|", "-", "*"))
+        and _numbers(summary) <= _numbers(report)
+        and set(_ADDRESS_RE.findall(summary)) <= set(_ADDRESS_RE.findall(report))
     )
 
 
-def _llm_rewrite(report: str) -> str:
+def _llm_summary(report: str) -> str:
     """Un seul appel à l'API Claude. Lève une exception si la réponse est inexploitable."""
     import anthropic  # import tardif : le mode hors-ligne ne dépend pas du paquet
 
@@ -202,7 +200,7 @@ def _llm_rewrite(report: str) -> str:
     text = "".join(block.text for block in response.content if block.type == "text").strip()
     if not text:
         raise RuntimeError("réponse vide")
-    return text + "\n"
+    return text
 
 
 # --------------------------------------------------------------------------- #
@@ -217,18 +215,19 @@ def explain_cluster(cluster: ClusterMetrics, use_llm: bool | None = None) -> str
     if not use_llm:
         return report
     try:
-        rewrite = _llm_rewrite(report)
+        summary = _llm_summary(report)
     except TypeError:
         # SDK trop ancien (paramètre inconnu) ou identifiants introuvables : à corriger, pas à ignorer.
-        _log.error("Appel LLM impossible, gabarit utilisé.", exc_info=True)
+        _log.error("Appel LLM impossible, rapport sans synthèse.", exc_info=True)
         return report
-    except Exception as exc:  # noqa: BLE001 - tout échec doit retomber sur le gabarit
-        _log.warning("LLM indisponible, gabarit utilisé : %s: %s", type(exc).__name__, exc)
+    except Exception as exc:  # noqa: BLE001 - tout échec doit laisser le rapport officiel intact
+        _log.warning("LLM indisponible, rapport sans synthèse : %s: %s", type(exc).__name__, exc)
         return report
-    if not _is_faithful(rewrite, report, cluster):
-        _log.warning("Reformulation LLM infidèle aux métriques, gabarit utilisé.")
+    if not _is_acceptable(summary, report):
+        _log.warning("Synthèse LLM rejetée par le filtre, rapport sans synthèse.")
         return report
-    return rewrite
+    _log.info("Synthèse LLM ajoutée au rapport.")
+    return f"{report}\n{LLM_HEADING}\n{LLM_WARNING}\n\n{summary}\n"
 
 
 def build_sar(cluster: ClusterMetrics) -> dict[str, Any]:
