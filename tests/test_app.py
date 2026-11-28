@@ -246,6 +246,14 @@ def test_play_button_runs_through_to_t3_without_error():
     assert at.session_state["playing"] is False
 
 
+def test_live_window_keeps_only_the_last_minute():
+    old = {"tx_id": "old", "block_time_ms": 0, "inputs": [], "outputs": []}
+    new = {"tx_id": "new", "block_time_ms": app.LIVE_WINDOW_MS + 5_000, "inputs": [], "outputs": []}
+    state = app.update_live_window({}, [old], 10)
+    state = app.update_live_window(state, [new, old], None)
+    assert [tx["tx_id"] for tx in state["txs"]] == ["new"] and state["tip"] == 10
+
+
 if __name__ == "__main__":
     import pytest
 

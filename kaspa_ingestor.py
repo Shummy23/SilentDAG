@@ -413,6 +413,24 @@ def build_demo_dataset(use_live: bool = True, seed: int = 42, network: str = "ma
     return txs
 
 
+def fetch_recent_transactions(network: str = "testnet-10", since_blue_score: int | None = None,
+                              window_blocks: int = 600) -> tuple[list[Transaction], int]:
+    """Transactions des derniers blocs de chaîne, pour la vue temps réel.
+
+    Lit TOUS les blocs de chaîne depuis `since_blue_score` (ou les `window_blocks` derniers, soit
+    ~1 min) jusqu'à la pointe : contrairement à l'échantillonnage de la démo, rien n'est sauté.
+    Renvoie aussi le blue score de la pointe, à repasser à l'appel suivant.
+    """
+    with _api(network):
+        tip = int(_get("/info/virtual-chain-blue-score")["blueScore"])
+        start = max(since_blue_score or 0, tip - window_blocks)
+        start -= start % CHAIN_SLICE_BLOCKS  # l'API exige un départ multiple de la taille de tranche
+        with ThreadPoolExecutor(max_workers=PARALLEL_DOWNLOADS) as pool:
+            pages = list(pool.map(_fetch_chain_slice, range(start, tip + 1, CHAIN_SLICE_BLOCKS)))
+    unique = {tx["tx_id"]: tx for page in pages for tx in page}
+    return sorted(unique.values(), key=lambda tx: (tx["block_time_ms"], tx["tx_id"])), tip
+
+
 def capture_testnet(scenario: dict[str, list[str]], background_blocks: int = 1500,
                     seed: int = 42) -> list[Transaction]:
     """Capture une VRAIE cellule dormante du testnet-10, au milieu du trafic réel.

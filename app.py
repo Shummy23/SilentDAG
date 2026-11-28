@@ -28,7 +28,7 @@ FIXTURES = ROOT / "fixtures"
 # Modules des autres branches : chargés s'ils existent, sinon fixtures.
 # --------------------------------------------------------------------------- #
 try:
-    from kaspa_ingestor import build_demo_dataset
+    from kaspa_ingestor import build_demo_dataset, fetch_recent_transactions
     from sleep_detector import analyze
 
     ENGINE_LIVE = True
@@ -543,6 +543,60 @@ def render_cluster_panel(st, frame: dict) -> None:
                        mime="text/markdown", **full_width())
 
 
+# --------------------------------------------------------------------------- #
+# Temps réel : flux continu des blocs du testnet, analysé par le vrai moteur
+# --------------------------------------------------------------------------- #
+
+LIVE_REFRESH_S = 5
+LIVE_WINDOW_MS = 60_000     # ~600 blocs : l'analyse reste sous la seconde
+
+
+def update_live_window(state: dict, new_txs: list[dict], tip: int | None) -> dict:
+    """Ajoute les nouvelles transactions à la fenêtre glissante et oublie celles de plus d'une minute."""
+    merged = {tx["tx_id"]: tx for tx in state.get("txs", []) + new_txs}
+    newest = max((tx["block_time_ms"] for tx in merged.values()), default=0)
+    state["txs"] = sorted((tx for tx in merged.values() if tx["block_time_ms"] >= newest - LIVE_WINDOW_MS),
+                          key=lambda tx: (tx["block_time_ms"], tx["tx_id"]))
+    state["tip"] = tip if tip is not None else state.get("tip")
+    state["newest_ms"] = newest
+    return state
+
+
+def render_realtime() -> None:
+    import streamlit as st
+
+    state = st.session_state.setdefault("live", {"txs": [], "tip": None})
+    try:
+        new_txs, tip = fetch_recent_transactions("testnet-10", state["tip"])
+        state["error"] = None
+    except Exception as exc:  # noqa: BLE001 - API lente ou limitée : on garde la fenêtre et on réessaie
+        new_txs, tip, state["error"] = [], None, f"{type(exc).__name__}: {exc}"
+    update_live_window(state, new_txs, tip)
+    analysis = analyze(state["txs"]) if state["txs"] else None
+
+    st.markdown("#### Temps réel · testnet-10")
+    k1, k2, k3, k4, k5 = st.columns(5)
+    span_s = max(1.0, (state["txs"][-1]["block_time_ms"] - state["txs"][0]["block_time_ms"]) / 1000) if state["txs"] else 1.0
+    k1.metric("Pointe de la chaîne", format_int(state["tip"]) if state["tip"] else "—")
+    k2.metric("Dernier bloc lu", f"il y a {max(0.0, time.time() - state['newest_ms'] / 1000):.0f} s"
+              if state.get("newest_ms") else "—")
+    k3.metric("Transactions (1 min)", format_int(len(state["txs"])))
+    k4.metric("Débit", f"{len(state['txs']) / span_s:.0f} tx/s")
+    k5.metric("Analyse", f"{analysis['meta']['analysis_latency_ms']:.0f} ms" if analysis else "—")
+    clusters = analysis["clusters"] if analysis else []
+    if clusters:
+        st.warning(f"{len(clusters)} dispersion(s) suspecte(s) dans la dernière minute : "
+                   + " · ".join(f"{STATUS_LABELS.get(c['status'], c['status'])} ({c['ghost_count']} adresses, "
+                                f"source {short_address(c['source_address'])})" for c in clusters))
+    else:
+        st.caption("Aucune dispersion suspecte dans la dernière minute. Une cellule ne peut être confirmée "
+                   "qu'à son réveil : la fenêtre d'une minute montre la surveillance, pas encore la preuve.")
+    if state.get("error"):
+        st.caption(f"Lecture du testnet en échec ({state['error']}) : nouvel essai dans {LIVE_REFRESH_S} s.")
+    st.caption(f"Mis à jour à {time.strftime('%H:%M:%S')} · tous les blocs de chaîne lus, rafraîchi toutes les "
+               f"{LIVE_REFRESH_S} s.")
+
+
 def main() -> None:
     import streamlit as st
 
@@ -561,6 +615,10 @@ def main() -> None:
         source = f"{network}|{'live' if use_live else 'offline'}"
         sample = st.slider("Échantillon de bruit de fond", 0, 150, BACKGROUND_SAMPLE, step=5)
         speed = st.slider("Vitesse de lecture (s par image)", 0.5, 4.0, 1.6, step=0.1)
+        realtime = ENGINE_LIVE and st.toggle(
+            "Temps réel · testnet-10", value=False,
+            help=f"Relit tous les nouveaux blocs du testnet toutes les {LIVE_REFRESH_S} s et analyse "
+                 f"la dernière minute de trafic avec le vrai moteur. Nécessite Internet.")
 
     txs, frames, data_error = load_data(source)
     focus = cached_focus(source, sample)
@@ -573,6 +631,9 @@ def main() -> None:
         '<div class="sd-head"><div><div class="sd-title">SilentDAG</div>'
         '<div class="sd-sub">Cellules dormantes sur le BlockDAG Kaspa.</div></div></div>',
         unsafe_allow_html=True)
+    if realtime:
+        st.fragment(run_every=LIVE_REFRESH_S)(render_realtime)()
+        st.divider()
 
     labels = [CHECKPOINT_LABELS[c] for c in CHECKPOINTS]
     st.session_state.setdefault("frame_label", labels[0])

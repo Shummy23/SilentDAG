@@ -108,6 +108,9 @@ streamlit run app.py
   en cours, et signale un repli sur les fixtures si le moteur réel échoue.
 - **Données** (barre latérale) : *Mainnet : réel + cellule simulée + leurres* ou *Testnet-10 : trafic réel
   uniquement*. Le bouton « Trafic live » lit l'API Kaspa au lieu de l'instantané (désactivé par défaut).
+- **Temps réel · testnet-10** (barre latérale, nécessite Internet) : lit tous les nouveaux blocs de chaîne
+  toutes les 5 s, garde la dernière minute (~3 000 tx, ~55 tx/s) et la fait analyser par le vrai moteur
+  (< 100 ms). Le Time-Lapse, lui, rejoue des instantanés pour ne jamais dépendre du wifi.
 - **Time-Lapse** : curseur `T0 Dispersion → T1 Hibernation → T2 Réveil synchronisé → T3 Propagation`,
   ou bouton ▶ Lecture. Les positions des nœuds sont fixes d'une image à l'autre.
 - **Graphe** : voisinage des clusters au centre, échantillon de bruit de fond vert autour
@@ -126,3 +129,5 @@ Script de démo (3 min) :
    (fonds contaminés en violet : 100 %, 77,9 %, 33,6 %), et exporter le SAR. Montrer que le pool,
    la paie et les retraits d'exchange ne sont pas signalés.
 2. **Testnet-10** : basculer sur le vrai trafic seul, environ 5 500 transactions : aucune alerte.
+3. **Temps réel** : activer « Temps réel · testnet-10 » : la pointe de la chaîne avance devant le jury,
+   chaque minute de trafic est analysée en moins de 100 ms.
