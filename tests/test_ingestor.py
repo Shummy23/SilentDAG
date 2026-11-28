@@ -135,6 +135,14 @@ def test_recent_transactions_read_every_slice_up_to_the_tip():
         ki._get, ki._fetch_chain_slice = real_get, real_slice
     assert tip == 1250 and txs == []
     assert sorted(calls) == [600, 700, 800, 900, 1000, 1100, 1200]  # aucune tranche sautée
+    calls.clear()
+    ki._get = lambda path, **_: {"blueScore": "1290"}
+    ki._fetch_chain_slice = lambda start: calls.append(start) or []
+    try:
+        ki.fetch_recent_transactions("testnet-10", since_blue_score=1250)
+    finally:
+        ki._get, ki._fetch_chain_slice = real_get, real_slice
+    assert sorted(calls) == [1000, 1100, 1200]  # relit la marge : les blocs indexés en retard ne sont pas perdus
     assert ki.API_BASE == "https://api.kaspa.org"  # l'API mainnet est rétablie après l'appel
 
 

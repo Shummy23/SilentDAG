@@ -7,3 +7,6 @@ __pycache__/
 
 # Clés testnet de la cellule de démo : secret
 data/testnet_cell/keys.json
+
+# Frontend React : dépendances (frontend/dist est versionné pour lancer la démo sans Node)
+frontend/node_modules/

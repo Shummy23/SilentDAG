@@ -98,7 +98,31 @@ python3 -m pytest -q        # tous les tests
 python3 tests/test_ingestor.py   # ingestor seul, sans pytest
 ```
 
-## Démo (`app.py`)
+## Interface React (style Kaspa DAGViz)
+
+```bash
+./start.sh        # API FastAPI + frontend sur http://localhost:8000
+```
+
+Le frontend compilé (`frontend/dist`) est versionné : Node n'est nécessaire que pour le modifier
+(`./start.sh --build`, ou `cd frontend && npm install && npm run dev` avec l'API sur le port 8000).
+
+| Page | Ce qu'elle montre |
+|---|---|
+| **Snapshot & Attack Lab** | « Capture Kaspa Snapshot » fige du vrai trafic (mainnet ou testnet-10). On y injecte une attaque réglable (15 à 30 fantômes, montant total, hibernation), puis le Time-Lapse la rejoue en 4 étapes : dispersion, hibernation (orange), réveil synchronisé (rouge), contamination (violet). Un clic sur un carré ouvre sa fiche : adresse, transactions UTXO, risque, σ du réveil, rapport du copilote, export du pré-SAR. |
+| **Live DAG Monitor** | Les blocs de la chaîne virtuelle GHOSTDAG et leurs transactions entrent à droite et glissent vers la gauche. Chaque minute de trafic est analysée par le moteur ; chaque dispersion suspecte est gardée sous surveillance jusqu'à son réveil. « Simuler une attaque » insère une cellule de démonstration (étiquetée « simulation ») : capturée il y a 45 min, elle se réveille en direct. |
+
+| Hibernation | Contamination | Réveil en direct |
+|---|---|---|
+| ![Lab](docs/screenshots/react-lab-hibernation.png) | ![Lab](docs/screenshots/react-lab-contamination.png) | ![Live](docs/screenshots/react-live-reveil.png) |
+
+Architecture : `server.py` (routes FastAPI, aucune logique de détection) → `scene.py` (disposition du
+graphe de gauche à droite dans le temps) et `live_monitor.py` (fenêtre glissante + liste de
+surveillance à mémoire bornée) → moteur existant (`sleep_detector`, `taint_engine`, `copilot_explainer`).
+Côté navigateur : `frontend/src/components/DagVisualizer.jsx` (rendu Canvas à 60 images/s),
+`pages/SnapshotLab.jsx`, `pages/LiveMonitor.jsx`.
+
+## Démo Streamlit (`app.py`)
 
 ```bash
 streamlit run app.py

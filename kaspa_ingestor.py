@@ -49,6 +49,7 @@ SNAPSHOT_PATH = Path(__file__).resolve().parent / "data" / "live_snapshot.json"
 TESTNET_SNAPSHOT_PATH = SNAPSHOT_PATH.with_name("testnet_snapshot.json.gz")
 TESTNET_MAX_BLOCKS = 700    # le testnet porte ~40 fois plus de trafic que le mainnet : ~10 000 tx suffisent
 NETWORKS = ("mainnet", "testnet-10")
+RECENT_OVERLAP_BLOCKS = 200  # ~20 s : marge de relecture du flux temps réel (retard d'indexation de l'API)
 
 # Chronologie du scénario (ms)
 HIBERNATION_MS = 4 * 3_600_000      # le réveil a lieu 4 h après le fan-out
@@ -265,7 +266,8 @@ def _synchronised_delays(rng: random.Random, count: int) -> list[int]:
             return delays
 
 
-def inject_sleeper_cell(txs: list[Transaction], seed: int = 42) -> list[Transaction]:
+def inject_sleeper_cell(txs: list[Transaction], seed: int = 42, ghost_count: int | None = None,
+                        total_kas: float | None = None, hibernation_ms: int = HIBERNATION_MS) -> list[Transaction]:
     """Ajoute à `txs` un scénario complet de cellule dormante et renvoie la liste triée.
 
     Le scénario est calé pour se terminer en même temps que les transactions fournies :
@@ -274,19 +276,24 @@ def inject_sleeper_cell(txs: list[Transaction], seed: int = 42) -> list[Transact
         T0+4h         réveil : tous les fantômes vident leur solde en < 3 s vers 3 collecteurs
         ensuite       3 sauts, avec mélange de fonds légitimes (matière pour le taint engine)
 
-    Même `seed` => mêmes adresses, mêmes montants, mêmes délais.
+    Même `seed` => mêmes adresses, mêmes montants, mêmes délais. Le laboratoire d'attaque peut
+    régler le nombre de fantômes, le montant total dispersé et la durée d'hibernation ; sans ces
+    réglages, le scénario par défaut est inchangé.
     """
     clock, _, end_ms = _clock_for(txs)
     rng = random.Random(f"sleeper-{seed}")
     wake_ms = end_ms - AFTER_WAKE_MS
     wake_ms -= wake_ms % BLOCK_INTERVAL_MS
-    t0 = wake_ms - HIBERNATION_MS
+    t0 = wake_ms - hibernation_ms
     cell: list[Transaction] = []
 
     # --- Phase 1 : dispersion ---------------------------------------------- #
     source = _address(f"sleeper-source-{seed}")
-    ghosts = [_address(f"ghost-{seed}-{i}") for i in range(rng.randint(20, 25))]
+    ghosts = [_address(f"ghost-{seed}-{i}") for i in range(rng.randint(20, 25) if ghost_count is None else ghost_count)]
     amounts_kas = rng.sample([round(300 + k * 0.01, 2) for k in range(18_000)], len(ghosts))  # 300.00–479.99, tous distincts
+    if total_kas is not None:  # mêmes proportions asymétriques, ramenées au total demandé
+        scale = total_kas / sum(amounts_kas)
+        amounts_kas = [round(a * scale, 4) for a in amounts_kas]
     funding = {g: _sompi(a) for g, a in zip(ghosts, amounts_kas)}
     batches = [ghosts[i::3] for i in range(3)]
     remaining = sum(funding.values()) + len(batches) * FEE_SOMPI + _sompi(round(rng.uniform(50, 200), 2))
@@ -436,7 +443,10 @@ def fetch_recent_transactions(network: str = "testnet-10", since_blue_score: int
     """
     with _api(network):
         tip = int(_get("/info/virtual-chain-blue-score")["blueScore"])
-        start = max(since_blue_score or 0, tip - window_blocks)
+        # L'API indexe les blocs avec ~10 s de retard : on relit une marge avant la pointe précédente,
+        # sinon les blocs pas encore indexés au tour d'avant seraient perdus (l'appelant dédoublonne).
+        resume = since_blue_score - RECENT_OVERLAP_BLOCKS if since_blue_score else 0
+        start = max(resume, tip - window_blocks)
         start -= start % CHAIN_SLICE_BLOCKS  # l'API exige un départ multiple de la taille de tranche
         with ThreadPoolExecutor(max_workers=PARALLEL_DOWNLOADS) as pool:
             pages = list(pool.map(_fetch_chain_slice, range(start, tip + 1, CHAIN_SLICE_BLOCKS)))
