@@ -79,6 +79,10 @@ CLUSTER_COLORS = {
 }
 NODE_SIZES = {"LEGIT": 9, "SUSPECT": 20, "DORMANT": 22, "CRITICAL_SLEEPER_CELL": 24, "TAINTED": 30}
 ETHEREUM_BLOCK_MS = 12_000
+NETWORK_LABELS = {
+    "mainnet": "Mainnet : réel + cellule simulée + leurres",
+    "testnet-10": "Testnet-10 : trafic réel uniquement",
+}
 BACKGROUND_SAMPLE = 45
 LAYOUT_SEED = 7
 
@@ -315,7 +319,7 @@ def fallback_explain(cluster: dict) -> str:
 def fallback_sar(cluster: dict) -> dict:
     return {
         "report_id": f"SAR-{cluster['cluster_id']}",
-        "network": "kaspa-mainnet",
+        "network": "kaspa-testnet-10" if cluster["source_address"].startswith("kaspatest:") else "kaspa-mainnet",
         "typology": "sleeper_cell_high_velocity_layering",
         "metrics": cluster,
         "disclaimer": "Aperçu généré par l'interface : le module copilote n'est pas chargé.",
@@ -547,17 +551,21 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown("#### Réglages")
-        use_live = False
+        network, use_live = "mainnet", False
         if ENGINE_LIVE:
-            use_live = st.toggle("Bruit de fond live (api.kaspa.org)", value=False,
-                                 help="Désactivé par défaut : la démo ne dépend jamais du réseau.")
+            network = st.radio("Données", list(NETWORK_LABELS), format_func=NETWORK_LABELS.get,
+                               help="Mainnet : vrai trafic, cellule simulée et leurres (faux positifs à écarter). "
+                                    "Testnet-10 : vrai trafic uniquement, rien n'est inventé.")
+            use_live = st.toggle("Trafic live (API Kaspa)", value=False,
+                                 help="Désactivé par défaut : la démo rejoue un instantané réel et ne dépend jamais du réseau.")
+        source = f"{network}|{'live' if use_live else 'offline'}"
         sample = st.slider("Échantillon de bruit de fond", 0, 150, BACKGROUND_SAMPLE, step=5)
         speed = st.slider("Vitesse de lecture (s par image)", 0.5, 4.0, 1.6, step=0.1)
 
-    txs, frames, data_error = load_data(use_live)
-    focus = cached_focus(use_live, sample)
-    layout = cached_layout(use_live, sample)
-    seen = cached_first_seen(use_live)
+    txs, frames, data_error = load_data(source)
+    focus = cached_focus(source, sample)
+    layout = cached_layout(source, sample)
+    seen = cached_first_seen(source)
     if data_error:
         st.sidebar.warning(f"Moteur réel indisponible ({data_error}) : démo sur les fixtures.")
 
@@ -605,7 +613,7 @@ def main() -> None:
                          for s, color in NODE_STATUSES.items())
         st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
         visible = visible_nodes(focus, seen, meta["as_of_ms"])
-        render_graph(st, frame, cached_edges(use_live, meta["as_of_ms"]), visible, layout)
+        render_graph(st, frame, cached_edges(source, meta["as_of_ms"]), visible, layout)
     with panel_col:
         render_cluster_panel(st, frame)
 
@@ -629,11 +637,15 @@ def _cache(message: str = "Analyse du BlockDAG…"):
     return st.cache_data(show_spinner=message)
 
 
-def load_engine_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str | None]:
-    """(transactions, images T0..T3, erreur). Toute défaillance du moteur réel -> fixtures."""
+def load_engine_data(source: str = "mainnet|offline") -> tuple[list[dict], dict[str, dict], str | None]:
+    """(transactions, images T0..T3, erreur) pour `source` = "<réseau>|live" ou "<réseau>|offline".
+
+    Toute défaillance du moteur réel -> fixtures.
+    """
     if ENGINE_LIVE:
         try:
-            txs = build_demo_dataset(use_live=use_live)
+            network, mode = source.split("|")
+            txs = build_demo_dataset(use_live=mode == "live", network=network)
             if not txs:
                 raise ValueError("aucune transaction")
             final = analyze(txs)
@@ -648,31 +660,31 @@ def load_engine_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str |
 
 
 @_cache()
-def load_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str | None]:
-    return load_engine_data(use_live)
+def load_data(source: str) -> tuple[list[dict], dict[str, dict], str | None]:
+    return load_engine_data(source)
 
 
 @_cache()
-def cached_focus(use_live: bool, sample: int) -> set[str]:
-    txs, frames, _ = load_data(use_live)
+def cached_focus(source: str, sample: int) -> set[str]:
+    txs, frames, _ = load_data(source)
     return select_focus_nodes(txs, frames, sample=sample)
 
 
 @_cache()
-def cached_layout(use_live: bool, sample: int) -> dict[str, tuple[float, float]]:
-    txs, frames, _ = load_data(use_live)
-    focus, edges = cached_focus(use_live, sample), build_edges(txs)
+def cached_layout(source: str, sample: int) -> dict[str, tuple[float, float]]:
+    txs, frames, _ = load_data(source)
+    focus, edges = cached_focus(source, sample), build_edges(txs)
     return compute_layout(focus, edges, core_nodes(frames, focus, edges))
 
 
 @_cache()
-def cached_first_seen(use_live: bool) -> dict[str, int]:
-    return first_seen(load_data(use_live)[0])
+def cached_first_seen(source: str) -> dict[str, int]:
+    return first_seen(load_data(source)[0])
 
 
 @_cache()
-def cached_edges(use_live: bool, as_of_ms: int) -> dict[tuple[str, str], dict]:
-    return build_edges(load_data(use_live)[0], as_of_ms)
+def cached_edges(source: str, as_of_ms: int) -> dict[tuple[str, str], dict]:
+    return build_edges(load_data(source)[0], as_of_ms)
 
 
 @_cache("Le copilote rédige le rapport…")

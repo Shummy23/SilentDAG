@@ -63,12 +63,21 @@ Formats et signatures exacts : [`contracts.py`](contracts.py).
 ## Jeu de données (`kaspa_ingestor.py`)
 
 ```bash
-python3 kaspa_ingestor.py              # trafic réel de api.kaspa.org + leurres + cellule dormante
-python3 kaspa_ingestor.py --offline    # 100 % synthétique, identique à chaque exécution
-python3 kaspa_ingestor.py --snapshot   # enregistre le trafic réel dans data/live_snapshot.json
+python3 kaspa_ingestor.py                                   # mainnet : trafic réel live + leurres + cellule simulée
+python3 kaspa_ingestor.py --offline                         # idem, sur l'instantané réel (reproductible)
+python3 kaspa_ingestor.py --snapshot                        # enregistre le trafic mainnet dans data/live_snapshot.json
+python3 kaspa_ingestor.py --network testnet-10 --offline    # testnet-10 : trafic réel uniquement
+python3 kaspa_ingestor.py --network testnet-10 --snapshot   # enregistre data/testnet_snapshot.json.gz
 ```
 
-Le jeu de données mélange trois sources :
+Deux jeux de données :
+
+| Réseau | Contenu | Ce qu'il montre |
+|---|---|---|
+| **Mainnet** | ~300 vraies transactions + leurres + cellule simulée | la détection d'une cellule, et l'absence de faux positifs sur les leurres |
+| **Testnet-10** | ~5 500 vraies transactions, **rien d'inventé** | le moteur sur du vrai trafic : aucune fausse alerte |
+
+Le jeu mainnet mélange trois sources :
 
 - **Trafic réel** : environ 300 transactions lues sur la chaîne virtuelle GHOSTDAG de Kaspa.
 - **Leurres légitimes** : pool de minage, paie, retraits d'exchange. Ils ressemblent à une dispersion
@@ -76,8 +85,8 @@ Le jeu de données mélange trois sources :
 - **Cellule dormante injectée** : dispersion vers 20 à 25 fantômes aux montants tous distincts,
   4 h d'hibernation, réveil en moins de 3 s (σ < 800 ms), puis sauts mêlés à des fonds propres.
 
-Si l'API est injoignable, l'ingestor utilise `data/live_snapshot.json`, puis un bruit de fond synthétique :
-la démo ne dépend jamais du réseau. Le même `--seed` donne toujours le même scénario.
+Sans réseau (ou API injoignable), l'ingestor rejoue l'instantané réel du réseau choisi : la démo ne
+dépend jamais d'Internet. Le même `--seed` donne toujours le même scénario.
 
 ## Tests
 
@@ -97,6 +106,8 @@ streamlit run app.py
   branches, ou dans `./scripts/integrate.sh`), elle les charge automatiquement avec `kaspa_ingestor` ;
   les checkpoints T0..T3 sont placés à partir du cluster le plus risqué. La barre latérale indique le mode
   en cours, et signale un repli sur les fixtures si le moteur réel échoue.
+- **Données** (barre latérale) : *Mainnet : réel + cellule simulée + leurres* ou *Testnet-10 : trafic réel
+  uniquement*. Le bouton « Trafic live » lit l'API Kaspa au lieu de l'instantané (désactivé par défaut).
 - **Time-Lapse** : curseur `T0 Dispersion → T1 Hibernation → T2 Réveil synchronisé → T3 Propagation`,
   ou bouton ▶ Lecture. Les positions des nœuds sont fixes d'une image à l'autre.
 - **Graphe** : voisinage des clusters au centre, échantillon de bruit de fond vert autour
@@ -108,6 +119,10 @@ streamlit run app.py
 |---|---|---|
 | ![T0](docs/screenshots/app-t0-dispersion.png) | ![T1](docs/screenshots/app-t1-hibernation.png) | ![T2](docs/screenshots/app-t2-reveil.png) |
 
-Script de démo (3 min) : lancer la lecture, s'arrêter sur T1 (24 fantômes orange, rien ne bouge),
-puis T2 (les 24 passent au rouge en 1,8 s = 18 blocs Kaspa), puis T3 (fonds contaminés en violet),
-et exporter le SAR.
+Script de démo (3 min) :
+
+1. **Mainnet** : lancer la lecture, s'arrêter sur T1 (23 fantômes orange, rien ne bouge), puis T2
+   (les 23 passent au rouge, réveil en 1,5 s = 15 blocs Kaspa, σ = 382 ms, risque 88/100), puis T3
+   (fonds contaminés en violet : 100 %, 77,9 %, 33,6 %), et exporter le SAR. Montrer que le pool,
+   la paie et les retraits d'exchange ne sont pas signalés.
+2. **Testnet-10** : basculer sur le vrai trafic seul, environ 5 500 transactions : aucune alerte.

@@ -102,6 +102,28 @@ def test_api_transaction_conversion():
     assert ki._to_contract(unresolved, chain_block) is None, "entrée non résolue ignorée"
 
 
+def test_mainnet_offline_mixes_real_snapshot_with_simulated_cell():
+    txs = ki.build_demo_dataset(use_live=False, network="mainnet")
+    sources = {tx["source"] for tx in txs}
+    assert sources == {"live", "synthetic"}  # vrai trafic + cellule et leurres inventés
+    assert {"fanout", "wake", "pool_payout", "payroll", "exchange_withdrawal"} <= {tx["label"] for tx in txs}
+
+
+def test_testnet_offline_is_real_traffic_only():
+    txs = ki.build_demo_dataset(use_live=False, network="testnet-10")
+    validate_transactions(txs)
+    assert txs and {tx["source"] for tx in txs} == {"live"}  # rien d'inventé ni d'injecté
+    assert all(io["address"].startswith("kaspatest:") for tx in txs for io in tx["inputs"] + tx["outputs"])
+
+
+def test_unknown_network_is_rejected():
+    try:
+        ki.build_demo_dataset(use_live=False, network="ethereum")
+    except ValueError:
+        return
+    raise AssertionError("un réseau inconnu doit lever ValueError")
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):

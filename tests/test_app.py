@@ -104,7 +104,7 @@ def test_engine_failure_falls_back_to_fixtures(monkeypatch):
 
     monkeypatch.setattr(app, "ENGINE_LIVE", True)
     monkeypatch.setattr(app, "build_demo_dataset", boom, raising=False)
-    txs, f, error = app.load_engine_data(False)
+    txs, f, error = app.load_engine_data("mainnet|offline")
     assert txs == app.load_fixture_transactions() and list(f) == list(app.CHECKPOINTS)
     assert "wifi coupé" in error
 
@@ -112,7 +112,7 @@ def test_engine_failure_falls_back_to_fixtures(monkeypatch):
 def test_engine_empty_dataset_falls_back_to_fixtures(monkeypatch):
     monkeypatch.setattr(app, "ENGINE_LIVE", True)
     monkeypatch.setattr(app, "build_demo_dataset", lambda **_: [], raising=False)
-    txs, _, error = app.load_engine_data(False)
+    txs, _, error = app.load_engine_data("mainnet|offline")
     assert txs and error
 
 
@@ -175,7 +175,7 @@ def test_integrated_engine_really_runs():
 
     if not app.ENGINE_LIVE:
         pytest.skip("modules ingestor / graph-engine absents (branche seule)")
-    _, _, error = app.load_engine_data(False)
+    _, _, error = app.load_engine_data("mainnet|offline")
     assert error is None, error
 
 

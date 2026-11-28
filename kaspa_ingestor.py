@@ -21,6 +21,7 @@ Utilisation :
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ import random
 import statistics
 import time
 from collections import Counter
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -44,6 +46,9 @@ PARALLEL_DOWNLOADS = 4
 CHAIN_SLICE_BLOCKS = 100             # taille maximale d'une page de /virtual-chain
 BLOCKS_PER_SECOND = 1000 // BLOCK_INTERVAL_MS
 SNAPSHOT_PATH = Path(__file__).resolve().parent / "data" / "live_snapshot.json"
+TESTNET_SNAPSHOT_PATH = SNAPSHOT_PATH.with_name("testnet_snapshot.json.gz")
+TESTNET_MAX_BLOCKS = 700    # le testnet porte ~40 fois plus de trafic que le mainnet : ~10 000 tx suffisent
+NETWORKS = ("mainnet", "testnet-10")
 
 # Chronologie du scénario (ms)
 HIBERNATION_MS = 4 * 3_600_000      # le réveil a lieu 4 h après le fan-out
@@ -319,10 +324,54 @@ def inject_sleeper_cell(txs: list[Transaction], seed: int = 42) -> list[Transact
 # 4. Point d'entrée du pipeline
 # --------------------------------------------------------------------------- #
 
+@contextmanager
+def _api(network: str):
+    """Pointe temporairement les appels HTTP vers l'API du réseau demandé."""
+    global API_BASE
+    if network not in NETWORKS:
+        raise ValueError(f"réseau inconnu : {network} (attendu : {', '.join(NETWORKS)})")
+    previous = API_BASE
+    API_BASE = TESTNET_API_BASE if network == "testnet-10" else API_BASE
+    try:
+        yield
+    finally:
+        API_BASE = previous
+
+
+def fetch_testnet_transactions(max_blocks: int = TESTNET_MAX_BLOCKS) -> list[Transaction]:
+    """Trafic réel du testnet-10, échantillonné comme celui du mainnet."""
+    with _api("testnet-10"):
+        return fetch_live_transactions(max_blocks=max_blocks)
+
+
+def save_testnet_snapshot(txs: list[Transaction]) -> None:
+    TESTNET_SNAPSHOT_PATH.parent.mkdir(exist_ok=True)
+    with gzip.open(TESTNET_SNAPSHOT_PATH, "wt") as f:  # ~15 000 tx : compressé pour rester léger dans git
+        json.dump(txs, f)
+
+
+def _load_testnet(use_live: bool) -> list[Transaction]:
+    """Testnet : API d'abord si `use_live`, sinon (ou en cas d'échec) l'instantané enregistré."""
+    if use_live:
+        try:
+            live = fetch_testnet_transactions()
+            if live:
+                return live
+        except (requests.RequestException, KeyError, ValueError):
+            pass
+    if TESTNET_SNAPSHOT_PATH.exists():
+        with gzip.open(TESTNET_SNAPSHOT_PATH, "rt") as f:
+            return json.load(f)
+    raise ValueError("aucun trafic testnet : ni API, ni instantané (python kaspa_ingestor.py --network testnet-10 --snapshot)")
+
+
 def _load_live(use_live: bool) -> list[Transaction]:
-    """Trafic réel : API d'abord, sinon instantané local, sinon rien. Ne lève jamais d'exception."""
+    """Trafic réel : API si `use_live`, sinon (ou en cas d'échec) l'instantané local, sinon rien.
+
+    Ne lève jamais d'exception. L'instantané est fixe : hors-ligne, le résultat reste reproductible.
+    """
     if not use_live:
-        return []
+        return json.loads(SNAPSHOT_PATH.read_text()) if SNAPSHOT_PATH.exists() else []
     try:
         live = fetch_live_transactions()
         if live:
@@ -334,17 +383,26 @@ def _load_live(use_live: bool) -> list[Transaction]:
     return []
 
 
-def build_demo_dataset(use_live: bool = True, seed: int = 42) -> list[Transaction]:
-    """Jeu de données complet de la démo : trafic réel + leurres + cellule dormante.
+def build_demo_dataset(use_live: bool = True, seed: int = 42, network: str = "mainnet") -> list[Transaction]:
+    """Jeu de données de la démo.
 
-    Ordre de repli pour le trafic réel : API Kaspa -> data/live_snapshot.json -> bruit
-    synthétique. Avec `use_live=False` le résultat est identique à chaque exécution.
+    - `mainnet` : trafic réel + leurres (pool, paie, exchange : faux positifs à écarter) + cellule
+      dormante simulée. Repli : API -> data/live_snapshot.json -> bruit synthétique. Avec
+      `use_live=False`, le résultat est identique à chaque exécution.
+    - `testnet-10` : trafic réel UNIQUEMENT, rien n'est inventé ni injecté. Repli : API ->
+      data/testnet_snapshot.json.gz. Sert à montrer le moteur sur ~15 000 vraies transactions.
     """
     recorded = os.environ.get(DATASET_ENV)
     if recorded:  # jeu capturé (ex. vraie cellule du testnet) : rejoué tel quel, rien n'est injecté
         txs = json.loads(Path(recorded).read_text())
         validate_transactions(txs)
         return txs
+    if network == "testnet-10":
+        txs = sorted(_load_testnet(use_live), key=lambda tx: (tx["block_time_ms"], tx["tx_id"]))
+        validate_transactions(txs)
+        return txs
+    if network != "mainnet":
+        raise ValueError(f"réseau inconnu : {network} (attendu : {', '.join(NETWORKS)})")
     background = _load_live(use_live)
     clock, start_ms, end_ms = _clock_for(background)
     txs = background + generate_decoys(clock, start_ms, end_ms, seed)
@@ -367,9 +425,7 @@ def capture_testnet(scenario: dict[str, list[str]], background_blocks: int = 150
     En production, la capture serait continue ; ici, on cible les instants du scénario pour que
     la démo reste légère. L'étiquette sert uniquement de vérité terrain : le moteur ne la lit jamais.
     """
-    global API_BASE
-    previous, API_BASE = API_BASE, TESTNET_API_BASE
-    try:
+    with _api("testnet-10"):
         background = fetch_live_transactions(max_blocks=background_blocks)
         labels = {tx_id: label for label, ids in scenario.items() for tx_id in ids}
         starts: set[int] = set()
@@ -379,8 +435,6 @@ def capture_testnet(scenario: dict[str, list[str]], background_blocks: int = 150
             starts.update((start, start + CHAIN_SLICE_BLOCKS))  # la tranche suivante, au cas où
         with ThreadPoolExecutor(max_workers=PARALLEL_DOWNLOADS) as pool:
             pages = list(pool.map(_fetch_chain_slice, sorted(starts)))
-    finally:
-        API_BASE = previous
 
     unique = {tx["tx_id"]: tx for tx in background}
     unique.update({tx["tx_id"]: tx for page in pages for tx in page})
@@ -415,15 +469,22 @@ def main() -> None:
     parser.add_argument("--offline", action="store_true", help="ne pas appeler l'API Kaspa")
     parser.add_argument("--snapshot", action="store_true", help="enregistrer le trafic réel pour une démo hors-ligne")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--network", choices=NETWORKS, default="mainnet",
+                        help="mainnet : réel + cellule simulée + leurres ; testnet-10 : réel uniquement")
     args = parser.parse_args()
 
+    if args.snapshot and args.network == "testnet-10":
+        live = fetch_testnet_transactions()
+        save_testnet_snapshot(live)
+        print(f"{len(live)} transactions réelles du testnet-10 enregistrées dans {TESTNET_SNAPSHOT_PATH}")
+        return
     if args.snapshot:
         live = fetch_live_transactions()
         SNAPSHOT_PATH.parent.mkdir(exist_ok=True)
         SNAPSHOT_PATH.write_text(json.dumps(live))
         print(f"{len(live)} transactions réelles enregistrées dans {SNAPSHOT_PATH}")
         return
-    print(json.dumps(describe_dataset(build_demo_dataset(use_live=not args.offline, seed=args.seed)), indent=2))
+    print(json.dumps(describe_dataset(build_demo_dataset(use_live=not args.offline, seed=args.seed, network=args.network)), indent=2))
 
 
 if __name__ == "__main__":
