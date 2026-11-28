@@ -529,7 +529,8 @@ def enrich_sar(sar: dict, sar_md: str, alert: dict | None, race: dict | None) ->
         return sar, sar_md
     proof = {"mode": alert["mode"], "network": alert["network"], "tx_id": alert["tx_id"],
              "sar_hash_sha256": alert["sar_hash"], "explorer_url": alert["explorer_url"],
-             "payload": alert["payload"]}
+             "payload": alert["payload"],
+             "hash_scope": "SHA-256 du JSON canonique (clés triées, sans espaces) de ce SAR sans le champ onchain_alert"}
     if race:
         proof["race"] = {k: race[k] for k in ("alert_delay_ms", "exit_delay_ms", "margin_ms")}
     enriched = {**sar, "onchain_alert": proof}
@@ -561,7 +562,7 @@ def phase_strip(frames: dict[str, dict], current: str) -> str:
 
 def render_alert(st, cluster: dict, sar: dict, txs: list[dict]) -> tuple[dict | None, dict | None]:
     """Alerte on-chain + course contre la montre, pour une cellule réveillée."""
-    race = kaspa_alert.race_timeline(cluster, txs)
+    race = kaspa_alert.race_timeline(cluster, txs)  # txs déjà limitées à l'instant observé
     if race is None:
         return None, None
     digest = kaspa_alert.sar_hash(sar)
@@ -727,7 +728,9 @@ def main() -> None:
         visible = visible_nodes(focus, seen, meta["as_of_ms"])
         render_graph(st, frame, cached_edges(use_live, meta["as_of_ms"]), visible, layout)
     with panel_col:
-        render_cluster_panel(st, frame, txs, use_llm)
+        # Le passé seulement : à T2 les fonds n'ont pas encore bougé, le Time-Lapse ne doit pas l'anticiper.
+        past = [t for t in txs if t["block_time_ms"] <= meta["as_of_ms"]]
+        render_cluster_panel(st, frame, past, use_llm)
         render_discarded(st, frame, txs)
 
     if st.session_state.playing:

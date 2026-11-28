@@ -59,10 +59,33 @@ def test_race_alert_beats_the_money():
 
 
 def test_no_race_before_the_wake():
-    t1 = ANALYSIS["meta"]["as_of_ms"]
-    dormant = {**CELL, "status": "DORMANT"}
-    assert kaspa_alert.race_timeline(dormant, TXS) is None
-    assert t1  # l'analyse finale existe bien
+    assert kaspa_alert.race_timeline({**CELL, "status": "DORMANT"}, TXS) is None
+
+
+def test_no_exit_yet_when_only_the_past_is_known():
+    race = kaspa_alert.race_timeline(CELL, TXS)
+    past = [t for t in TXS if t["block_time_ms"] <= race["detected_ms"] + 1_200]  # instant T2
+    early = kaspa_alert.race_timeline(CELL, past)
+    assert early["detected_ms"] == race["detected_ms"] and early["exit_ms"] is None
+
+
+def test_detection_ignores_a_ghost_spending_twice():
+    race = kaspa_alert.race_timeline(CELL, TXS)
+    ghost = CELL["ghost_addresses"][0]
+    extra = {"tx_id": "late", "block_time_ms": race["detected_ms"] + 500_000, "inputs": [{"address": ghost, "amount_sompi": 1}],
+             "outputs": [], "source": "synthetic", "label": "test"}
+    assert kaspa_alert.detection_time_ms(CELL, TXS + [extra]) == race["detected_ms"]
+
+
+def test_real_mode_generator_accepts_payload_without_priority_fee():
+    import pytest
+
+    kaspa = pytest.importorskip("kaspa")
+    key = kaspa.PrivateKey("b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef")
+    kwargs = kaspa_alert.generator_kwargs(kaspa.NetworkId("testnet-10"), [], key.to_address("testnet"),
+                                          kaspa_alert.build_payload(SAR, CELL))
+    assert "priority_fee" not in kwargs
+    kaspa.Generator(**kwargs)  # ne lève pas (priority_fee=0 levait « not allowed in sweep transactions »)
 
 
 if __name__ == "__main__":

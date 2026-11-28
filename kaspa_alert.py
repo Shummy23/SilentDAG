@@ -65,14 +65,19 @@ def build_payload(sar: dict, cluster: dict) -> bytes:
 
 
 def detection_time_ms(cluster: dict, txs: list[dict]) -> int | None:
-    """Instant où la signature devient visible : fin du réveil synchronisé (dernière dépense d'un fantôme)."""
-    ghosts = set(cluster["ghost_addresses"])
-    wakes = [t["block_time_ms"] for t in txs if t["inputs"] and t["inputs"][0]["address"] in ghosts
-             and t["block_time_ms"] > _fanout_end(cluster, txs)]
-    if len(wakes) < cluster.get("wake_count", 0) or not wakes:
+    """Instant où la signature devient visible : fin de la rafale de réveil mesurée par le moteur.
+
+    = première dépense d'un fantôme après la dispersion + `wake_window_ms` du cluster. On reprend la
+    fenêtre du moteur plutôt que la dernière dépense : un fantôme retardataire (quorum de 80 %) ou une
+    seconde dépense du même fantôme ne doivent pas repousser la détection.
+    """
+    if cluster.get("wake_window_ms") is None:
         return None
-    wakes.sort()
-    return wakes[cluster["wake_count"] - 1] if cluster.get("wake_count") else wakes[-1]
+    ghosts = set(cluster["ghost_addresses"])
+    fanout_end = _fanout_end(cluster, txs)
+    first_spends = [t["block_time_ms"] for t in txs if t["block_time_ms"] > fanout_end
+                    and any(i["address"] in ghosts for i in t["inputs"])]
+    return min(first_spends) + cluster["wake_window_ms"] if first_spends else None
 
 
 def _fanout_end(cluster: dict, txs: list[dict]) -> int:
@@ -140,6 +145,12 @@ def publish_alert(sar: dict, cluster: dict, network: str = "testnet-10", mode: s
     return result
 
 
+def generator_kwargs(network_id, entries, address, payload: bytes) -> dict:
+    """Envoi à soi-même sans sortie explicite (transaction « sweep ») : le SDK refuse alors tout
+    `priority_fee`, même 0 (« Fees::SenderPays … not allowed in sweep transactions »)."""
+    return {"network_id": network_id, "entries": entries, "change_address": address, "payload": payload}
+
+
 def _submit_testnet(payload: bytes, network: str) -> str:
     """Transaction réelle : un envoi à soi-même portant la charge utile (SDK Python `kaspa`)."""
     import asyncio
@@ -156,8 +167,7 @@ def _submit_testnet(payload: bytes, network: str) -> str:
             entries = utxos["entries"]
             if not entries:
                 raise RuntimeError(f"aucun UTXO sur {address.to_string()} : approvisionner le portefeuille testnet")
-            generator = Generator(network_id=NetworkId(network), entries=entries,
-                                  change_address=address, payload=payload, priority_fee=0)
+            generator = Generator(**generator_kwargs(NetworkId(network), entries, address, payload))
             tx_id = None
             for pending in generator:
                 pending.sign([key])
