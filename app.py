@@ -93,7 +93,9 @@ def derive_checkpoints(txs: list[dict], final: dict) -> dict[str, int]:
     fanout_times = [by_id[i] for i in clusters[0]["fanout_tx_ids"] if i in by_id] if clusters else []
     if not fanout_times:
         step = (end - start) // 4
-        return {name: start + step * (k + 1) for k, name in enumerate(CHECKPOINTS)}
+        points = {name: start + step * (k + 1) for k, name in enumerate(CHECKPOINTS)}
+        points["T3"] = end  # la dernière image contient toujours la dernière transaction
+        return points
 
     cluster = clusters[0]
     fanout_end = max(fanout_times)
@@ -126,14 +128,17 @@ def build_edges(txs: list[dict], as_of_ms: int | None = None) -> dict[tuple[str,
         total_in = sum(share.values())
         if not share:
             continue
+        counted: set[tuple[str, str]] = set()
         for o in t["outputs"]:
             if o["address"] in share:
                 continue  # rendu de monnaie
             for sender, amount_in in share.items():  # chaque expéditeur, au prorata de son entrée
-                e = edges.setdefault((sender, o["address"]),
-                                     {"amount_sompi": 0, "tx_count": 0, "first_ms": t["block_time_ms"]})
+                key = (sender, o["address"])
+                e = edges.setdefault(key, {"amount_sompi": 0, "tx_count": 0, "first_ms": t["block_time_ms"]})
                 e["amount_sompi"] += o["amount_sompi"] * amount_in // total_in if total_in else 0
-                e["tx_count"] += 1
+                if key not in counted:  # une transaction compte une fois, même avec plusieurs sorties
+                    counted.add(key)
+                    e["tx_count"] += 1
     return edges
 
 
@@ -306,21 +311,32 @@ def fallback_sar_markdown(sar: dict) -> str:
     return f"# {sar['report_id']}\n\n```json\n{json.dumps(sar['metrics'], indent=2)}\n```\n\n_{sar['disclaimer']}_\n"
 
 
-def copilot_outputs(cluster: dict) -> tuple[str, dict, str, str | None]:
-    """(explication, SAR, SAR en Markdown, erreur éventuelle du module réel).
+def copilot_outputs(cluster: dict, explain=None, sar_builder=None) -> tuple[str, dict, str, list[str]]:
+    """(explication, SAR, SAR en Markdown, erreurs du module réel).
 
-    Si le module copilote échoue (réseau coupé, clé invalide…), on retombe sur l'aperçu intégré :
-    la page ne doit jamais afficher une trace d'erreur pendant la démo.
+    Explication et SAR sont protégés séparément : si seul le LLM échoue, le vrai SAR reste exporté.
+    Tout échec retombe sur l'aperçu intégré : la page n'affiche jamais de trace d'erreur en démo.
+    `explain` / `sar_builder` permettent à l'interface de passer des versions mises en cache.
     """
-    error = None
-    if COPILOT_LIVE:
-        try:
-            sar = build_sar(cluster)
-            return explain_cluster(cluster), sar, sar_to_markdown(sar), None
-        except Exception as exc:  # noqa: BLE001 - tout échec du copilote doit retomber sur l'aperçu
-            error = f"{type(exc).__name__}: {exc}"
-    sar = fallback_sar(cluster)
-    return fallback_explain(cluster), sar, fallback_sar_markdown(sar), error
+    if not COPILOT_LIVE:
+        sar = fallback_sar(cluster)
+        return fallback_explain(cluster), sar, fallback_sar_markdown(sar), []
+    explain = explain or explain_cluster
+    sar_builder = sar_builder or build_sar
+    errors: list[str] = []
+    try:
+        sar = sar_builder(cluster)
+        sar_md = sar_to_markdown(sar)
+    except Exception as exc:  # noqa: BLE001 - tout échec retombe sur l'aperçu
+        errors.append(f"SAR : {type(exc).__name__}: {exc}")
+        sar = fallback_sar(cluster)
+        sar_md = fallback_sar_markdown(sar)
+    try:
+        explanation = explain(cluster)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"explication : {type(exc).__name__}: {exc}")
+        explanation = fallback_explain(cluster)
+    return explanation, sar, sar_md, errors
 
 
 # --------------------------------------------------------------------------- #
@@ -359,6 +375,12 @@ def strip_external_assets(html: str) -> str:
     """pyvis ajoute bootstrap (CDN) et des chemins node_modules inutiles : la démo reste 100 % hors-ligne."""
     html = _EXTERNAL_ASSET.sub("", html)
     return html.replace("</head>", GRAPH_CSS + "</head>", 1)
+
+
+def engine_label(data_error: str | None) -> str:
+    if not ENGINE_LIVE:
+        return "fixtures (mode autonome)"
+    return "fixtures (REPLI après échec du moteur)" if data_error else "modules réels"
 
 
 def visible_nodes(focus: set[str], seen: dict[str, int], as_of_ms: int) -> set[str]:
@@ -430,12 +452,15 @@ def render_cluster_panel(st, frame: dict) -> None:
         st.caption(f"Fenêtre de réveil {window} ms = **{window / BLOCK_INTERVAL_MS:.0f} blocs Kaspa** "
                    f"(soit {window / ETHEREUM_BLOCK_MS:.2f} bloc Ethereum : σ ne serait pas mesurable).")
 
-    # Mis en cache par contenu du cluster : un seul appel LLM par état distinct, pas un par image.
-    explanation, sar, sar_md, error = cached_copilot(json.dumps(cluster, sort_keys=True))
+    # Résultats réussis mis en cache par contenu du cluster : un appel LLM par état distinct.
+    # Les échecs ne sont jamais mis en cache : dès que le réseau revient, le vrai rapport réapparaît.
+    key = json.dumps(cluster, sort_keys=True)
+    explanation, sar, sar_md, errors = copilot_outputs(
+        cluster, explain=lambda _c: cached_explain(key), sar_builder=lambda _c: cached_sar(key))
     with st.container(border=True):
         st.markdown(explanation)
-    if error:
-        st.caption(f"Copilote indisponible ({error}) : aperçu intégré affiché.")
+    if errors:
+        st.caption(f"Copilote partiellement indisponible ({' · '.join(errors)}) : aperçu intégré à la place.")
 
     if cluster["exit_taint"]:
         st.markdown("**Où sont partis les fonds**")
@@ -464,7 +489,7 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown("### SilentDAG")
-        st.caption(f"Moteur : **{'modules réels' if ENGINE_LIVE else 'fixtures (mode autonome)'}**")
+        engine_slot = st.empty()  # rempli après le chargement : dépend d'un éventuel repli
         st.caption(f"Copilote : **{'module réel' if COPILOT_LIVE else 'aperçu intégré'}**")
         use_live = False
         if ENGINE_LIVE:
@@ -477,6 +502,7 @@ def main() -> None:
     focus = cached_focus(use_live, sample)
     layout = cached_layout(use_live, sample)
     seen = cached_first_seen(use_live)
+    engine_slot.caption(f"Moteur : **{engine_label(data_error)}**")
     if data_error:
         st.sidebar.warning(f"Moteur réel indisponible ({data_error}) : démo sur les fixtures.")
 
@@ -550,10 +576,10 @@ def main() -> None:
 # Cache : le curseur doit répondre instantanément.
 # --------------------------------------------------------------------------- #
 
-def _cache(func):
+def _cache(message: str = "Analyse du BlockDAG…"):
     import streamlit as st
 
-    return st.cache_data(show_spinner="Analyse du BlockDAG…")(func)
+    return st.cache_data(show_spinner=message)
 
 
 def load_engine_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str | None]:
@@ -574,37 +600,42 @@ def load_engine_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str |
     return load_fixture_transactions(), load_fixture_checkpoints(), None
 
 
-@_cache
+@_cache()
 def load_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str | None]:
     return load_engine_data(use_live)
 
 
-@_cache
+@_cache()
 def cached_focus(use_live: bool, sample: int) -> set[str]:
     txs, frames, _ = load_data(use_live)
     return select_focus_nodes(txs, frames, sample=sample)
 
 
-@_cache
+@_cache()
 def cached_layout(use_live: bool, sample: int) -> dict[str, tuple[float, float]]:
     txs, frames, _ = load_data(use_live)
     focus, edges = cached_focus(use_live, sample), build_edges(txs)
     return compute_layout(focus, edges, core_nodes(frames, focus, edges))
 
 
-@_cache
+@_cache()
 def cached_first_seen(use_live: bool) -> dict[str, int]:
     return first_seen(load_data(use_live)[0])
 
 
-@_cache
+@_cache()
 def cached_edges(use_live: bool, as_of_ms: int) -> dict[tuple[str, str], dict]:
     return build_edges(load_data(use_live)[0], as_of_ms)
 
 
-@_cache
-def cached_copilot(cluster_json: str) -> tuple[str, dict, str, str | None]:
-    return copilot_outputs(json.loads(cluster_json))
+@_cache("Le copilote rédige le rapport…")
+def cached_explain(cluster_json: str) -> str:
+    return explain_cluster(json.loads(cluster_json))  # une exception n'est pas mise en cache
+
+
+@_cache("Le copilote prépare le SAR…")
+def cached_sar(cluster_json: str) -> dict:
+    return build_sar(json.loads(cluster_json))
 
 
 if __name__ == "__main__":
