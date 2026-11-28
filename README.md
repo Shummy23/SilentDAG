@@ -10,10 +10,10 @@ signature de sommeil, propagation de contamination UTXO, rapport explicable pour
 | Connecteur Kaspa et scénario de démo (`kaspa_ingestor.py`) | `feat/ingestor` | oui |
 | Interface Time-Lapse (`app.py`) | `feat/app` | oui |
 | Détection et contamination (`sleep_detector.py`, `taint_engine.py`) | `feat/graph-engine` | pas encore |
-| Copilote et SAR (`copilot_explainer.py`) | `feat/copilot` | pas encore |
+| Copilote et SAR (`copilot_explainer.py`) | `feat/copilot` | oui |
 
-Tant que le moteur de graphe et le copilote ne sont pas fusionnés, l'app tourne sur `main` en
-**mode autonome** : elle lit `fixtures/` et affiche un aperçu intégré à la place du copilote.
+Tant que le moteur de graphe n'est pas fusionné, l'app tourne sur `main` en **mode autonome** pour
+la détection : elle lit `fixtures/`. Le rapport et le SAR viennent déjà du vrai copilote.
 
 ## Organisation en 4 branches
 
