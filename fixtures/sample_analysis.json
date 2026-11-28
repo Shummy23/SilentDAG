@@ -1,0 +1,891 @@
+{
+ "checkpoints": {
+  "T0": {
+   "meta": {
+    "as_of_ms": 1795700002000,
+    "tx_count": 24,
+    "blocks_analyzed": 18020,
+    "analysis_latency_ms": 0.0,
+    "dormant_cells": 0,
+    "max_risk_score": 35.0
+   },
+   "nodes": {
+    "kaspa:q6daebbf66e661e7462b426de462826917d923412818dde47c0fb5909260b": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q9bba8c87184dda278e96bbbe8fa7ea42a762e2c711eae1fd3431b7e84957": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qa7fa358c57fb50d64752a64572d32a7f456519eca2c055c56460e8b5e147": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qefe9eb2194a46b8bf114d7d84649d1fce2fc4e65c1826ccbb3b2b0821b55": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qc72efbd36fa795532d7ca8c8624da4afd10f79c8afc4a7b8b3fd07ccaf7a": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qdf39e9662f80ca89de49f37c8f20dbf948d56ba1a7b546bd75412f58e86c": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qa5f71980593426f6aa7b4ff3ad6007d31723ffa702f56d53ce8d1b8107dd": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q54047f34ecb053a6518fecaff4b366aa460c73879d2e876e6626c8a88203": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qbb46e5c14c67cc8d1ad19e5a2935ed7ba7f2dfbb0dba23f76d1f9dac5e4a": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q19439c99dd20e74a05e669ed1902a196230abc177158f21199a9ad194d59": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qb5ce50a86313f1a85343f71d2419ee937c9347ff4ad82b87f6ade7527123": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q6f40bacfe23eb72801eda15dfa7975bf26030cd5b3c211d1ee0de8366238": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q9c1e59d1743ff356fb783a0c8ae0aec240843a38b099b7b58dbc0b49492b": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q9b1c42d19b81f86654ee2cb194b18d1847311a6f3c08dc3876c222d5e3e2": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q16017a16fa406f26e0405e94b1be56353b0ec0f06cb791db1b0228be9171": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q89dc25e76ed3270c1dc9b797527df59ad48bd30aa8407154bc0d71829234": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q743581086ef84cc9872873092371b876237051825920261e5a0897d7781a": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q13e7cc5cfbc8ffcfc84ec12f4e8cef005028b4b786983e07972dd9c6dffe": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q3e4bf22d50e3a4cd54bcc37e92c873ad58c9394497c9260bef3aca459375": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qf69eda906f6740c5324b558b7c7868a03acb44553dfb7fc57f1aae846774": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q2a99d7c414aaf186b51f8bb33a571a7561d4adcfa7aa528bff4ba9e56d81": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q4d2f308d1878d1c792eddb292a9c47e18f23038eb25c7f6cf92a85f0636a": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q261b189ebd46662be8c19ff77e72521179699da169f8706d60b33f610dbc": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qa8bde7cca3f7db3ecc452b816c271eccc1800ee6236bf63aa8fca940a703": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q7f27805bdd518da28a1ea9b2a2ce945e4f92130765ffed0b80db744e183f": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    }
+   },
+   "clusters": [
+    {
+     "cluster_id": "cell-001",
+     "status": "FANOUT_DETECTED",
+     "source_address": "kaspa:q6daebbf66e661e7462b426de462826917d923412818dde47c0fb5909260b",
+     "ghost_addresses": [
+      "kaspa:q9bba8c87184dda278e96bbbe8fa7ea42a762e2c711eae1fd3431b7e84957",
+      "kaspa:qa7fa358c57fb50d64752a64572d32a7f456519eca2c055c56460e8b5e147",
+      "kaspa:qefe9eb2194a46b8bf114d7d84649d1fce2fc4e65c1826ccbb3b2b0821b55",
+      "kaspa:qc72efbd36fa795532d7ca8c8624da4afd10f79c8afc4a7b8b3fd07ccaf7a",
+      "kaspa:qdf39e9662f80ca89de49f37c8f20dbf948d56ba1a7b546bd75412f58e86c",
+      "kaspa:qa5f71980593426f6aa7b4ff3ad6007d31723ffa702f56d53ce8d1b8107dd",
+      "kaspa:q54047f34ecb053a6518fecaff4b366aa460c73879d2e876e6626c8a88203",
+      "kaspa:qbb46e5c14c67cc8d1ad19e5a2935ed7ba7f2dfbb0dba23f76d1f9dac5e4a",
+      "kaspa:q19439c99dd20e74a05e669ed1902a196230abc177158f21199a9ad194d59",
+      "kaspa:qb5ce50a86313f1a85343f71d2419ee937c9347ff4ad82b87f6ade7527123",
+      "kaspa:q6f40bacfe23eb72801eda15dfa7975bf26030cd5b3c211d1ee0de8366238",
+      "kaspa:q9c1e59d1743ff356fb783a0c8ae0aec240843a38b099b7b58dbc0b49492b",
+      "kaspa:q9b1c42d19b81f86654ee2cb194b18d1847311a6f3c08dc3876c222d5e3e2",
+      "kaspa:q16017a16fa406f26e0405e94b1be56353b0ec0f06cb791db1b0228be9171",
+      "kaspa:q89dc25e76ed3270c1dc9b797527df59ad48bd30aa8407154bc0d71829234",
+      "kaspa:q743581086ef84cc9872873092371b876237051825920261e5a0897d7781a",
+      "kaspa:q13e7cc5cfbc8ffcfc84ec12f4e8cef005028b4b786983e07972dd9c6dffe",
+      "kaspa:q3e4bf22d50e3a4cd54bcc37e92c873ad58c9394497c9260bef3aca459375",
+      "kaspa:qf69eda906f6740c5324b558b7c7868a03acb44553dfb7fc57f1aae846774",
+      "kaspa:q2a99d7c414aaf186b51f8bb33a571a7561d4adcfa7aa528bff4ba9e56d81",
+      "kaspa:q4d2f308d1878d1c792eddb292a9c47e18f23038eb25c7f6cf92a85f0636a",
+      "kaspa:q261b189ebd46662be8c19ff77e72521179699da169f8706d60b33f610dbc",
+      "kaspa:qa8bde7cca3f7db3ecc452b816c271eccc1800ee6236bf63aa8fca940a703",
+      "kaspa:q7f27805bdd518da28a1ea9b2a2ce945e4f92130765ffed0b80db744e183f"
+     ],
+     "ghost_count": 24,
+     "fanout_tx_ids": [
+      "fa3b6e59f37671d8056fa9fec5e2b254bf477919cdb47e3fd835f146bed9ee90",
+      "196219364037a7f29c45152b472e3e97afafb8c43f750b644b72aa7bf970ece6",
+      "100104fbe47443cc029566a71a7ac89330ccbe1a6a1c0b7e13836180cc13e563"
+     ],
+     "fanout_duration_ms": 300,
+     "fanout_total_kas": 9724.14,
+     "amount_entropy_norm": 1.0,
+     "amount_cv": 0.1075,
+     "hibernation_ms": 1700,
+     "wake_count": 0,
+     "wake_sigma_ms": null,
+     "wake_window_ms": null,
+     "collectors": [],
+     "isolation_forest_score": null,
+     "risk_score": 35.0,
+     "exit_taint": []
+    }
+   ],
+   "taint": {}
+  },
+  "T1": {
+   "meta": {
+    "as_of_ms": 1795707200000,
+    "tx_count": 106,
+    "blocks_analyzed": 90000,
+    "analysis_latency_ms": 0.0,
+    "dormant_cells": 1,
+    "max_risk_score": 60.0
+   },
+   "nodes": {
+    "kaspa:q6daebbf66e661e7462b426de462826917d923412818dde47c0fb5909260b": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q9bba8c87184dda278e96bbbe8fa7ea42a762e2c711eae1fd3431b7e84957": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qa7fa358c57fb50d64752a64572d32a7f456519eca2c055c56460e8b5e147": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qefe9eb2194a46b8bf114d7d84649d1fce2fc4e65c1826ccbb3b2b0821b55": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qc72efbd36fa795532d7ca8c8624da4afd10f79c8afc4a7b8b3fd07ccaf7a": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qdf39e9662f80ca89de49f37c8f20dbf948d56ba1a7b546bd75412f58e86c": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qa5f71980593426f6aa7b4ff3ad6007d31723ffa702f56d53ce8d1b8107dd": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q54047f34ecb053a6518fecaff4b366aa460c73879d2e876e6626c8a88203": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qbb46e5c14c67cc8d1ad19e5a2935ed7ba7f2dfbb0dba23f76d1f9dac5e4a": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q19439c99dd20e74a05e669ed1902a196230abc177158f21199a9ad194d59": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qb5ce50a86313f1a85343f71d2419ee937c9347ff4ad82b87f6ade7527123": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q6f40bacfe23eb72801eda15dfa7975bf26030cd5b3c211d1ee0de8366238": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q9c1e59d1743ff356fb783a0c8ae0aec240843a38b099b7b58dbc0b49492b": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q9b1c42d19b81f86654ee2cb194b18d1847311a6f3c08dc3876c222d5e3e2": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q16017a16fa406f26e0405e94b1be56353b0ec0f06cb791db1b0228be9171": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q89dc25e76ed3270c1dc9b797527df59ad48bd30aa8407154bc0d71829234": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q743581086ef84cc9872873092371b876237051825920261e5a0897d7781a": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q13e7cc5cfbc8ffcfc84ec12f4e8cef005028b4b786983e07972dd9c6dffe": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q3e4bf22d50e3a4cd54bcc37e92c873ad58c9394497c9260bef3aca459375": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qf69eda906f6740c5324b558b7c7868a03acb44553dfb7fc57f1aae846774": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q2a99d7c414aaf186b51f8bb33a571a7561d4adcfa7aa528bff4ba9e56d81": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q4d2f308d1878d1c792eddb292a9c47e18f23038eb25c7f6cf92a85f0636a": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q261b189ebd46662be8c19ff77e72521179699da169f8706d60b33f610dbc": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:qa8bde7cca3f7db3ecc452b816c271eccc1800ee6236bf63aa8fca940a703": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q7f27805bdd518da28a1ea9b2a2ce945e4f92130765ffed0b80db744e183f": {
+     "status": "DORMANT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    }
+   },
+   "clusters": [
+    {
+     "cluster_id": "cell-001",
+     "status": "DORMANT",
+     "source_address": "kaspa:q6daebbf66e661e7462b426de462826917d923412818dde47c0fb5909260b",
+     "ghost_addresses": [
+      "kaspa:q9bba8c87184dda278e96bbbe8fa7ea42a762e2c711eae1fd3431b7e84957",
+      "kaspa:qa7fa358c57fb50d64752a64572d32a7f456519eca2c055c56460e8b5e147",
+      "kaspa:qefe9eb2194a46b8bf114d7d84649d1fce2fc4e65c1826ccbb3b2b0821b55",
+      "kaspa:qc72efbd36fa795532d7ca8c8624da4afd10f79c8afc4a7b8b3fd07ccaf7a",
+      "kaspa:qdf39e9662f80ca89de49f37c8f20dbf948d56ba1a7b546bd75412f58e86c",
+      "kaspa:qa5f71980593426f6aa7b4ff3ad6007d31723ffa702f56d53ce8d1b8107dd",
+      "kaspa:q54047f34ecb053a6518fecaff4b366aa460c73879d2e876e6626c8a88203",
+      "kaspa:qbb46e5c14c67cc8d1ad19e5a2935ed7ba7f2dfbb0dba23f76d1f9dac5e4a",
+      "kaspa:q19439c99dd20e74a05e669ed1902a196230abc177158f21199a9ad194d59",
+      "kaspa:qb5ce50a86313f1a85343f71d2419ee937c9347ff4ad82b87f6ade7527123",
+      "kaspa:q6f40bacfe23eb72801eda15dfa7975bf26030cd5b3c211d1ee0de8366238",
+      "kaspa:q9c1e59d1743ff356fb783a0c8ae0aec240843a38b099b7b58dbc0b49492b",
+      "kaspa:q9b1c42d19b81f86654ee2cb194b18d1847311a6f3c08dc3876c222d5e3e2",
+      "kaspa:q16017a16fa406f26e0405e94b1be56353b0ec0f06cb791db1b0228be9171",
+      "kaspa:q89dc25e76ed3270c1dc9b797527df59ad48bd30aa8407154bc0d71829234",
+      "kaspa:q743581086ef84cc9872873092371b876237051825920261e5a0897d7781a",
+      "kaspa:q13e7cc5cfbc8ffcfc84ec12f4e8cef005028b4b786983e07972dd9c6dffe",
+      "kaspa:q3e4bf22d50e3a4cd54bcc37e92c873ad58c9394497c9260bef3aca459375",
+      "kaspa:qf69eda906f6740c5324b558b7c7868a03acb44553dfb7fc57f1aae846774",
+      "kaspa:q2a99d7c414aaf186b51f8bb33a571a7561d4adcfa7aa528bff4ba9e56d81",
+      "kaspa:q4d2f308d1878d1c792eddb292a9c47e18f23038eb25c7f6cf92a85f0636a",
+      "kaspa:q261b189ebd46662be8c19ff77e72521179699da169f8706d60b33f610dbc",
+      "kaspa:qa8bde7cca3f7db3ecc452b816c271eccc1800ee6236bf63aa8fca940a703",
+      "kaspa:q7f27805bdd518da28a1ea9b2a2ce945e4f92130765ffed0b80db744e183f"
+     ],
+     "ghost_count": 24,
+     "fanout_tx_ids": [
+      "fa3b6e59f37671d8056fa9fec5e2b254bf477919cdb47e3fd835f146bed9ee90",
+      "196219364037a7f29c45152b472e3e97afafb8c43f750b644b72aa7bf970ece6",
+      "100104fbe47443cc029566a71a7ac89330ccbe1a6a1c0b7e13836180cc13e563"
+     ],
+     "fanout_duration_ms": 300,
+     "fanout_total_kas": 9724.14,
+     "amount_entropy_norm": 1.0,
+     "amount_cv": 0.1075,
+     "hibernation_ms": 7199700,
+     "wake_count": 0,
+     "wake_sigma_ms": null,
+     "wake_window_ms": null,
+     "collectors": [],
+     "isolation_forest_score": null,
+     "risk_score": 60.0,
+     "exit_taint": []
+    }
+   ],
+   "taint": {}
+  },
+  "T2": {
+   "meta": {
+    "as_of_ms": 1795714403000,
+    "tx_count": 201,
+    "blocks_analyzed": 162030,
+    "analysis_latency_ms": 0.0,
+    "dormant_cells": 0,
+    "max_risk_score": 96.0
+   },
+   "nodes": {
+    "kaspa:q7f0122b76e308a397c3163e8173417ff5f4f0a95c55f13bd10fc2771aaec": {
+     "status": "TAINTED",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q38a2e490b123cec82e723c85e1ab19b12060722bf32fa2f2093e755cdaf2": {
+     "status": "TAINTED",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q40c6394db716203df8c6e12be730bdb0b6d5142872bebf7f129c8c326b97": {
+     "status": "TAINTED",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q6daebbf66e661e7462b426de462826917d923412818dde47c0fb5909260b": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q9bba8c87184dda278e96bbbe8fa7ea42a762e2c711eae1fd3431b7e84957": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qa7fa358c57fb50d64752a64572d32a7f456519eca2c055c56460e8b5e147": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qefe9eb2194a46b8bf114d7d84649d1fce2fc4e65c1826ccbb3b2b0821b55": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qc72efbd36fa795532d7ca8c8624da4afd10f79c8afc4a7b8b3fd07ccaf7a": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qdf39e9662f80ca89de49f37c8f20dbf948d56ba1a7b546bd75412f58e86c": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qa5f71980593426f6aa7b4ff3ad6007d31723ffa702f56d53ce8d1b8107dd": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q54047f34ecb053a6518fecaff4b366aa460c73879d2e876e6626c8a88203": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qbb46e5c14c67cc8d1ad19e5a2935ed7ba7f2dfbb0dba23f76d1f9dac5e4a": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q19439c99dd20e74a05e669ed1902a196230abc177158f21199a9ad194d59": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qb5ce50a86313f1a85343f71d2419ee937c9347ff4ad82b87f6ade7527123": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q6f40bacfe23eb72801eda15dfa7975bf26030cd5b3c211d1ee0de8366238": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q9c1e59d1743ff356fb783a0c8ae0aec240843a38b099b7b58dbc0b49492b": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q9b1c42d19b81f86654ee2cb194b18d1847311a6f3c08dc3876c222d5e3e2": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q16017a16fa406f26e0405e94b1be56353b0ec0f06cb791db1b0228be9171": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q89dc25e76ed3270c1dc9b797527df59ad48bd30aa8407154bc0d71829234": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q743581086ef84cc9872873092371b876237051825920261e5a0897d7781a": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q13e7cc5cfbc8ffcfc84ec12f4e8cef005028b4b786983e07972dd9c6dffe": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q3e4bf22d50e3a4cd54bcc37e92c873ad58c9394497c9260bef3aca459375": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qf69eda906f6740c5324b558b7c7868a03acb44553dfb7fc57f1aae846774": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q2a99d7c414aaf186b51f8bb33a571a7561d4adcfa7aa528bff4ba9e56d81": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q4d2f308d1878d1c792eddb292a9c47e18f23038eb25c7f6cf92a85f0636a": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q261b189ebd46662be8c19ff77e72521179699da169f8706d60b33f610dbc": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qa8bde7cca3f7db3ecc452b816c271eccc1800ee6236bf63aa8fca940a703": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q7f27805bdd518da28a1ea9b2a2ce945e4f92130765ffed0b80db744e183f": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    }
+   },
+   "clusters": [
+    {
+     "cluster_id": "cell-001",
+     "status": "CRITICAL_SLEEPER_CELL",
+     "source_address": "kaspa:q6daebbf66e661e7462b426de462826917d923412818dde47c0fb5909260b",
+     "ghost_addresses": [
+      "kaspa:q9bba8c87184dda278e96bbbe8fa7ea42a762e2c711eae1fd3431b7e84957",
+      "kaspa:qa7fa358c57fb50d64752a64572d32a7f456519eca2c055c56460e8b5e147",
+      "kaspa:qefe9eb2194a46b8bf114d7d84649d1fce2fc4e65c1826ccbb3b2b0821b55",
+      "kaspa:qc72efbd36fa795532d7ca8c8624da4afd10f79c8afc4a7b8b3fd07ccaf7a",
+      "kaspa:qdf39e9662f80ca89de49f37c8f20dbf948d56ba1a7b546bd75412f58e86c",
+      "kaspa:qa5f71980593426f6aa7b4ff3ad6007d31723ffa702f56d53ce8d1b8107dd",
+      "kaspa:q54047f34ecb053a6518fecaff4b366aa460c73879d2e876e6626c8a88203",
+      "kaspa:qbb46e5c14c67cc8d1ad19e5a2935ed7ba7f2dfbb0dba23f76d1f9dac5e4a",
+      "kaspa:q19439c99dd20e74a05e669ed1902a196230abc177158f21199a9ad194d59",
+      "kaspa:qb5ce50a86313f1a85343f71d2419ee937c9347ff4ad82b87f6ade7527123",
+      "kaspa:q6f40bacfe23eb72801eda15dfa7975bf26030cd5b3c211d1ee0de8366238",
+      "kaspa:q9c1e59d1743ff356fb783a0c8ae0aec240843a38b099b7b58dbc0b49492b",
+      "kaspa:q9b1c42d19b81f86654ee2cb194b18d1847311a6f3c08dc3876c222d5e3e2",
+      "kaspa:q16017a16fa406f26e0405e94b1be56353b0ec0f06cb791db1b0228be9171",
+      "kaspa:q89dc25e76ed3270c1dc9b797527df59ad48bd30aa8407154bc0d71829234",
+      "kaspa:q743581086ef84cc9872873092371b876237051825920261e5a0897d7781a",
+      "kaspa:q13e7cc5cfbc8ffcfc84ec12f4e8cef005028b4b786983e07972dd9c6dffe",
+      "kaspa:q3e4bf22d50e3a4cd54bcc37e92c873ad58c9394497c9260bef3aca459375",
+      "kaspa:qf69eda906f6740c5324b558b7c7868a03acb44553dfb7fc57f1aae846774",
+      "kaspa:q2a99d7c414aaf186b51f8bb33a571a7561d4adcfa7aa528bff4ba9e56d81",
+      "kaspa:q4d2f308d1878d1c792eddb292a9c47e18f23038eb25c7f6cf92a85f0636a",
+      "kaspa:q261b189ebd46662be8c19ff77e72521179699da169f8706d60b33f610dbc",
+      "kaspa:qa8bde7cca3f7db3ecc452b816c271eccc1800ee6236bf63aa8fca940a703",
+      "kaspa:q7f27805bdd518da28a1ea9b2a2ce945e4f92130765ffed0b80db744e183f"
+     ],
+     "ghost_count": 24,
+     "fanout_tx_ids": [
+      "fa3b6e59f37671d8056fa9fec5e2b254bf477919cdb47e3fd835f146bed9ee90",
+      "196219364037a7f29c45152b472e3e97afafb8c43f750b644b72aa7bf970ece6",
+      "100104fbe47443cc029566a71a7ac89330ccbe1a6a1c0b7e13836180cc13e563"
+     ],
+     "fanout_duration_ms": 300,
+     "fanout_total_kas": 9724.14,
+     "amount_entropy_norm": 1.0,
+     "amount_cv": 0.1075,
+     "hibernation_ms": 14400200,
+     "wake_count": 24,
+     "wake_sigma_ms": 411.1,
+     "wake_window_ms": 1800,
+     "collectors": [
+      "kaspa:q7f0122b76e308a397c3163e8173417ff5f4f0a95c55f13bd10fc2771aaec",
+      "kaspa:q38a2e490b123cec82e723c85e1ab19b12060722bf32fa2f2093e755cdaf2",
+      "kaspa:q40c6394db716203df8c6e12be730bdb0b6d5142872bebf7f129c8c326b97"
+     ],
+     "isolation_forest_score": 0.83,
+     "risk_score": 96.0,
+     "exit_taint": [
+      {
+       "address": "kaspa:q7f0122b76e308a397c3163e8173417ff5f4f0a95c55f13bd10fc2771aaec",
+       "taint_pct": 100.0,
+       "tainted_kas": 3458.06,
+       "hop": 1
+      },
+      {
+       "address": "kaspa:q40c6394db716203df8c6e12be730bdb0b6d5142872bebf7f129c8c326b97",
+       "taint_pct": 100.0,
+       "tainted_kas": 3184.98,
+       "hop": 1
+      },
+      {
+       "address": "kaspa:q38a2e490b123cec82e723c85e1ab19b12060722bf32fa2f2093e755cdaf2",
+       "taint_pct": 100.0,
+       "tainted_kas": 3081.1,
+       "hop": 1
+      }
+     ]
+    }
+   ],
+   "taint": {
+    "kaspa:q7f0122b76e308a397c3163e8173417ff5f4f0a95c55f13bd10fc2771aaec": {
+     "taint_pct": 100.0,
+     "tainted_sompi": 345805840000,
+     "balance_sompi": 345805840000,
+     "hop": 1
+    },
+    "kaspa:q38a2e490b123cec82e723c85e1ab19b12060722bf32fa2f2093e755cdaf2": {
+     "taint_pct": 100.0,
+     "tainted_sompi": 308109840000,
+     "balance_sompi": 308109840000,
+     "hop": 1
+    },
+    "kaspa:q40c6394db716203df8c6e12be730bdb0b6d5142872bebf7f129c8c326b97": {
+     "taint_pct": 100.0,
+     "tainted_sompi": 318497840000,
+     "balance_sompi": 318497840000,
+     "hop": 1
+    }
+   }
+  },
+  "T3": {
+   "meta": {
+    "as_of_ms": 1795716200000,
+    "tx_count": 223,
+    "blocks_analyzed": 180000,
+    "analysis_latency_ms": 0.0,
+    "dormant_cells": 0,
+    "max_risk_score": 96.0
+   },
+   "nodes": {
+    "kaspa:qbc14c2e928489155f6f14732ab4eb3c74d5039e271ee532790d7351cfd73": {
+     "status": "TAINTED",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q843249a1f2140ea5e6e3b29e7eef135108cf574bc58b61afca833ab7504f": {
+     "status": "TAINTED",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q495f244450b48277d77c3e106f0da13622c31f200d9b220a1f574ac64cb8": {
+     "status": "TAINTED",
+     "cluster_id": "cell-001",
+     "taint_pct": 35.8
+    },
+    "kaspa:q3f8fee624f43b2a9d685353269a0ab3eac785863ab6227636db1060fba18": {
+     "status": "TAINTED",
+     "cluster_id": "cell-001",
+     "taint_pct": 77.39
+    },
+    "kaspa:q6daebbf66e661e7462b426de462826917d923412818dde47c0fb5909260b": {
+     "status": "SUSPECT",
+     "cluster_id": "cell-001",
+     "taint_pct": 0.0
+    },
+    "kaspa:q9bba8c87184dda278e96bbbe8fa7ea42a762e2c711eae1fd3431b7e84957": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qa7fa358c57fb50d64752a64572d32a7f456519eca2c055c56460e8b5e147": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qefe9eb2194a46b8bf114d7d84649d1fce2fc4e65c1826ccbb3b2b0821b55": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qc72efbd36fa795532d7ca8c8624da4afd10f79c8afc4a7b8b3fd07ccaf7a": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qdf39e9662f80ca89de49f37c8f20dbf948d56ba1a7b546bd75412f58e86c": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qa5f71980593426f6aa7b4ff3ad6007d31723ffa702f56d53ce8d1b8107dd": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q54047f34ecb053a6518fecaff4b366aa460c73879d2e876e6626c8a88203": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qbb46e5c14c67cc8d1ad19e5a2935ed7ba7f2dfbb0dba23f76d1f9dac5e4a": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q19439c99dd20e74a05e669ed1902a196230abc177158f21199a9ad194d59": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qb5ce50a86313f1a85343f71d2419ee937c9347ff4ad82b87f6ade7527123": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q6f40bacfe23eb72801eda15dfa7975bf26030cd5b3c211d1ee0de8366238": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q9c1e59d1743ff356fb783a0c8ae0aec240843a38b099b7b58dbc0b49492b": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q9b1c42d19b81f86654ee2cb194b18d1847311a6f3c08dc3876c222d5e3e2": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q16017a16fa406f26e0405e94b1be56353b0ec0f06cb791db1b0228be9171": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q89dc25e76ed3270c1dc9b797527df59ad48bd30aa8407154bc0d71829234": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q743581086ef84cc9872873092371b876237051825920261e5a0897d7781a": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q13e7cc5cfbc8ffcfc84ec12f4e8cef005028b4b786983e07972dd9c6dffe": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q3e4bf22d50e3a4cd54bcc37e92c873ad58c9394497c9260bef3aca459375": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qf69eda906f6740c5324b558b7c7868a03acb44553dfb7fc57f1aae846774": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q2a99d7c414aaf186b51f8bb33a571a7561d4adcfa7aa528bff4ba9e56d81": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q4d2f308d1878d1c792eddb292a9c47e18f23038eb25c7f6cf92a85f0636a": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q261b189ebd46662be8c19ff77e72521179699da169f8706d60b33f610dbc": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:qa8bde7cca3f7db3ecc452b816c271eccc1800ee6236bf63aa8fca940a703": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    },
+    "kaspa:q7f27805bdd518da28a1ea9b2a2ce945e4f92130765ffed0b80db744e183f": {
+     "status": "CRITICAL_SLEEPER_CELL",
+     "cluster_id": "cell-001",
+     "taint_pct": 100.0
+    }
+   },
+   "clusters": [
+    {
+     "cluster_id": "cell-001",
+     "status": "CRITICAL_SLEEPER_CELL",
+     "source_address": "kaspa:q6daebbf66e661e7462b426de462826917d923412818dde47c0fb5909260b",
+     "ghost_addresses": [
+      "kaspa:q9bba8c87184dda278e96bbbe8fa7ea42a762e2c711eae1fd3431b7e84957",
+      "kaspa:qa7fa358c57fb50d64752a64572d32a7f456519eca2c055c56460e8b5e147",
+      "kaspa:qefe9eb2194a46b8bf114d7d84649d1fce2fc4e65c1826ccbb3b2b0821b55",
+      "kaspa:qc72efbd36fa795532d7ca8c8624da4afd10f79c8afc4a7b8b3fd07ccaf7a",
+      "kaspa:qdf39e9662f80ca89de49f37c8f20dbf948d56ba1a7b546bd75412f58e86c",
+      "kaspa:qa5f71980593426f6aa7b4ff3ad6007d31723ffa702f56d53ce8d1b8107dd",
+      "kaspa:q54047f34ecb053a6518fecaff4b366aa460c73879d2e876e6626c8a88203",
+      "kaspa:qbb46e5c14c67cc8d1ad19e5a2935ed7ba7f2dfbb0dba23f76d1f9dac5e4a",
+      "kaspa:q19439c99dd20e74a05e669ed1902a196230abc177158f21199a9ad194d59",
+      "kaspa:qb5ce50a86313f1a85343f71d2419ee937c9347ff4ad82b87f6ade7527123",
+      "kaspa:q6f40bacfe23eb72801eda15dfa7975bf26030cd5b3c211d1ee0de8366238",
+      "kaspa:q9c1e59d1743ff356fb783a0c8ae0aec240843a38b099b7b58dbc0b49492b",
+      "kaspa:q9b1c42d19b81f86654ee2cb194b18d1847311a6f3c08dc3876c222d5e3e2",
+      "kaspa:q16017a16fa406f26e0405e94b1be56353b0ec0f06cb791db1b0228be9171",
+      "kaspa:q89dc25e76ed3270c1dc9b797527df59ad48bd30aa8407154bc0d71829234",
+      "kaspa:q743581086ef84cc9872873092371b876237051825920261e5a0897d7781a",
+      "kaspa:q13e7cc5cfbc8ffcfc84ec12f4e8cef005028b4b786983e07972dd9c6dffe",
+      "kaspa:q3e4bf22d50e3a4cd54bcc37e92c873ad58c9394497c9260bef3aca459375",
+      "kaspa:qf69eda906f6740c5324b558b7c7868a03acb44553dfb7fc57f1aae846774",
+      "kaspa:q2a99d7c414aaf186b51f8bb33a571a7561d4adcfa7aa528bff4ba9e56d81",
+      "kaspa:q4d2f308d1878d1c792eddb292a9c47e18f23038eb25c7f6cf92a85f0636a",
+      "kaspa:q261b189ebd46662be8c19ff77e72521179699da169f8706d60b33f610dbc",
+      "kaspa:qa8bde7cca3f7db3ecc452b816c271eccc1800ee6236bf63aa8fca940a703",
+      "kaspa:q7f27805bdd518da28a1ea9b2a2ce945e4f92130765ffed0b80db744e183f"
+     ],
+     "ghost_count": 24,
+     "fanout_tx_ids": [
+      "fa3b6e59f37671d8056fa9fec5e2b254bf477919cdb47e3fd835f146bed9ee90",
+      "196219364037a7f29c45152b472e3e97afafb8c43f750b644b72aa7bf970ece6",
+      "100104fbe47443cc029566a71a7ac89330ccbe1a6a1c0b7e13836180cc13e563"
+     ],
+     "fanout_duration_ms": 300,
+     "fanout_total_kas": 9724.14,
+     "amount_entropy_norm": 1.0,
+     "amount_cv": 0.1075,
+     "hibernation_ms": 14400200,
+     "wake_count": 24,
+     "wake_sigma_ms": 411.1,
+     "wake_window_ms": 1800,
+     "collectors": [
+      "kaspa:q7f0122b76e308a397c3163e8173417ff5f4f0a95c55f13bd10fc2771aaec",
+      "kaspa:q38a2e490b123cec82e723c85e1ab19b12060722bf32fa2f2093e755cdaf2",
+      "kaspa:q40c6394db716203df8c6e12be730bdb0b6d5142872bebf7f129c8c326b97"
+     ],
+     "isolation_forest_score": 0.83,
+     "risk_score": 96.0,
+     "exit_taint": [
+      {
+       "address": "kaspa:q843249a1f2140ea5e6e3b29e7eef135108cf574bc58b61afca833ab7504f",
+       "taint_pct": 100.0,
+       "tainted_kas": 3184.98,
+       "hop": 2
+      },
+      {
+       "address": "kaspa:qbc14c2e928489155f6f14732ab4eb3c74d5039e271ee532790d7351cfd73",
+       "taint_pct": 100.0,
+       "tainted_kas": 1540.55,
+       "hop": 2
+      },
+      {
+       "address": "kaspa:q495f244450b48277d77c3e106f0da13622c31f200d9b220a1f574ac64cb8",
+       "taint_pct": 35.8,
+       "tainted_kas": 3100.01,
+       "hop": 3
+      },
+      {
+       "address": "kaspa:q3f8fee624f43b2a9d685353269a0ab3eac785863ab6227636db1060fba18",
+       "taint_pct": 77.39,
+       "tainted_kas": 1540.55,
+       "hop": 3
+      }
+     ]
+    }
+   ],
+   "taint": {
+    "kaspa:qbc14c2e928489155f6f14732ab4eb3c74d5039e271ee532790d7351cfd73": {
+     "taint_pct": 100.0,
+     "tainted_sompi": 154054910000,
+     "balance_sompi": 154054910000,
+     "hop": 2
+    },
+    "kaspa:q843249a1f2140ea5e6e3b29e7eef135108cf574bc58b61afca833ab7504f": {
+     "taint_pct": 100.0,
+     "tainted_sompi": 318497820000,
+     "balance_sompi": 318497820000,
+     "hop": 2
+    },
+    "kaspa:q495f244450b48277d77c3e106f0da13622c31f200d9b220a1f574ac64cb8": {
+     "taint_pct": 35.8,
+     "tainted_sompi": 310000911601,
+     "balance_sompi": 865805800000,
+     "hop": 3
+    },
+    "kaspa:q3f8fee624f43b2a9d685353269a0ab3eac785863ab6227636db1060fba18": {
+     "taint_pct": 77.39,
+     "tainted_sompi": 154054894521,
+     "balance_sompi": 199054890000,
+     "hop": 3
+    }
+   }
+  }
+ }
+}
