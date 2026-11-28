@@ -149,7 +149,7 @@ def test_copilot_failures_are_not_cached(monkeypatch):
 
     calls = {"n": 0}
 
-    def flaky(cluster):
+    def flaky(cluster, use_llm=None):
         calls["n"] += 1
         if calls["n"] == 1:
             raise TimeoutError("wifi coupé")
@@ -275,3 +275,58 @@ if __name__ == "__main__":
     import pytest
 
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# --------------------------------------------------------------------------- #
+# Issue #5 : alerte on-chain, faux positifs écartés, bandeau, rapport sans LLM
+# --------------------------------------------------------------------------- #
+
+def _engine_or_fixtures():
+    txs, f, _ = app.load_engine_data()
+    return txs, f
+
+
+def test_discarded_patterns_list_decoys_but_never_the_cell():
+    txs, f = _engine_or_fixtures()
+    t3 = f["T3"]
+    patterns = app.discarded_patterns(t3, txs)
+    assert patterns, "pool / paie / exchange doivent apparaître comme écartés"
+    critical = {c["source_address"] for c in t3["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL"}
+    assert not critical & {p["source"] for p in patterns}
+
+
+def test_dataset_banner_is_honest():
+    txs, _ = _engine_or_fixtures()
+    banner = app.dataset_banner(txs)
+    assert "injecté" in banner and "vérité terrain" in banner
+    real_only = [t for t in txs if t.get("source") == "live"] or [{**txs[0], "source": "live"}]
+    assert "aucune cellule" in app.dataset_banner(real_only)
+
+
+def test_sar_export_carries_onchain_proof():
+    import kaspa_alert
+
+    txs, f = _engine_or_fixtures()
+    cell = next(c for c in f["T3"]["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL")
+    sar = {"report_id": "SAR-x", "metrics": cell}
+    alert = kaspa_alert.publish_alert(sar, cell, mode="simulated")
+    race = kaspa_alert.race_timeline(cell, txs)
+    enriched, md = app.enrich_sar(sar, "# SAR-x\n", alert, race)
+    assert enriched["onchain_alert"]["tx_id"] == alert["tx_id"]
+    assert enriched["onchain_alert"]["sar_hash_sha256"] == kaspa_alert.sar_hash(sar)
+    assert "Preuve on-chain" in md and alert["tx_id"] in md
+    assert "onchain_alert" not in sar  # le SAR du copilote n'est pas modifié
+
+
+def test_app_shows_alert_and_discarded_panels_at_t2():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=90).run()
+    at.select_slider(key="frame_label").set_value(app.CHECKPOINT_LABELS["T2"]).run()
+    assert not at.exception
+    labels = [m.label for m in at.metric]
+    if app.ENGINE_LIVE or app.load_fixture_checkpoints()["T2"]["clusters"]:
+        assert "Alerte confirmée" in labels
+    expanders = [e.label for e in at.expander]
+    assert any(e.startswith("Faux positifs écartés") for e in expanders)
+    assert any("sans LLM" in e for e in expanders)

@@ -116,7 +116,16 @@ streamlit run app.py
 - **Graphe** : voisinage des clusters au centre, échantillon de bruit de fond vert autour
   (taille réglable dans la barre latérale) ; % de contamination affiché sur les nœuds violets.
 - **Copilote** : explication du cluster sélectionné, tableau « où sont partis les fonds »,
-  export du SAR en JSON et Markdown.
+  export du SAR en JSON et Markdown. Rapport **déterministe par défaut** ; l'interrupteur
+  « Synthèse par LLM » fait reformuler les mêmes chiffres, le LLM ne calcule et ne décide rien.
+- **Alerte on-chain** (`kaspa_alert.py`) : dès le réveil synchronisé, une transaction Kaspa porte le
+  hash SHA-256 du SAR et une empreinte des adresses (jamais en clair). L'app affiche la course contre
+  la montre : alerte confirmée en ~1 s, premiers mouvements des fonds collectés ~58 s après le réveil.
+  Mode simulé par défaut (hors-ligne) ; transaction réelle sur testnet-10 si `KASPA_ALERT_PRIVATE_KEY`
+  est défini (bouton « Publier sur testnet-10 »). Le SAR exporté contient la preuve.
+- **Faux positifs écartés** : pool de minage, paie et retraits d'exchange vus par l'outil et
+  volontairement non signalés, avec la raison.
+- **Bandeau d'honnêteté** : la cellule est injectée pour la démo ; le détecteur ne lit jamais la vérité terrain.
 
 | T0 · Dispersion | T1 · Hibernation | T2 · Réveil synchronisé |
 |---|---|---|
@@ -126,8 +135,15 @@ Script de démo (3 min) :
 
 1. **Mainnet** : lancer la lecture, s'arrêter sur T1 (23 fantômes orange, rien ne bouge), puis T2
    (les 23 passent au rouge, réveil en 1,5 s = 15 blocs Kaspa, σ = 382 ms, risque 88/100), puis T3
-   (fonds contaminés en violet : 100 %, 77,9 %, 33,6 %), et exporter le SAR. Montrer que le pool,
-   la paie et les retraits d'exchange ne sont pas signalés.
+   (fonds contaminés en violet : 100 %, 77,9 %, 33,6 %), montrer l'alerte on-chain (confirmée en 1 s, 57 s avant que les fonds
+   collectés ne bougent), ouvrir « Faux positifs écartés » (pool, paie, retraits d'exchange) et
+   exporter le SAR, qui contient la preuve on-chain.
 2. **Testnet-10** : basculer sur le vrai trafic seul, environ 5 500 transactions : aucune alerte.
 3. **Temps réel** : activer « Temps réel · testnet-10 » : la pointe de la chaîne avance devant le jury,
    chaque minute de trafic est analysée en moins de 100 ms.
+
+## Évaluation (`scripts/evaluate.py`)
+
+Sur 20 scénarios différents : 100 % des cellules détectées, 0 fausse alerte, aucun leurre signalé ;
+seuil σ à 400 ms → 45 % de détection, d'où le choix de 800 ms. Détails et limites :
+[`docs/evaluation.md`](docs/evaluation.md).
