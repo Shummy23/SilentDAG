@@ -3,14 +3,26 @@
 Détection en temps réel des cellules dormantes (portefeuilles fantômes) sur le BlockDAG Kaspa :
 signature de sommeil, propagation de contamination UTXO, rapport explicable pour l'analyste. Zéro KYC.
 
+## État d'avancement
+
+| Module | Branche | Sur `main` |
+|---|---|---|
+| Connecteur Kaspa et scénario de démo (`kaspa_ingestor.py`) | `feat/ingestor` | oui |
+| Interface Time-Lapse (`app.py`) | `feat/app` | oui |
+| Détection et contamination (`sleep_detector.py`, `taint_engine.py`) | `feat/graph-engine` | pas encore |
+| Copilote et SAR (`copilot_explainer.py`) | `feat/copilot` | pas encore |
+
+Tant que le moteur de graphe et le copilote ne sont pas fusionnés, l'app tourne sur `main` en
+**mode autonome** : elle lit `fixtures/` et affiche un aperçu intégré à la place du copilote.
+
 ## Organisation en 4 branches
 
 | Branche | Fichiers possédés | Entrée pour travailler seul | Brief |
 |---|---|---|---|
-| `feat/ingestor` | `kaspa_ingestor.py` | — | [docs/tasks/feat-ingestor.md](docs/tasks/feat-ingestor.md) |
+| `feat/ingestor` | `kaspa_ingestor.py`, `data/live_snapshot.json` | — | [docs/tasks/feat-ingestor.md](docs/tasks/feat-ingestor.md) |
 | `feat/graph-engine` | `sleep_detector.py`, `taint_engine.py` | `fixtures/sample_transactions.json` | [docs/tasks/feat-graph-engine.md](docs/tasks/feat-graph-engine.md) |
 | `feat/copilot` | `copilot_explainer.py` | `fixtures/sample_analysis.json` | [docs/tasks/feat-copilot.md](docs/tasks/feat-copilot.md) |
-| `feat/app` | `app.py`, `.streamlit/` | les deux fixtures | [docs/tasks/feat-app.md](docs/tasks/feat-app.md) |
+| `feat/app` | `app.py`, `.streamlit/`, `docs/screenshots/` | les deux fixtures | [docs/tasks/feat-app.md](docs/tasks/feat-app.md) |
 
 Chaque branche ajoute aussi ses propres `tests/test_<module>.py`.
 
@@ -48,15 +60,43 @@ kaspa_ingestor ──list[Transaction]──▶ sleep_detector ──▶ taint_e
 
 Formats et signatures exacts : [`contracts.py`](contracts.py).
 
-## Démo (`feat/app`)
+## Jeu de données (`kaspa_ingestor.py`)
+
+```bash
+python3 kaspa_ingestor.py              # trafic réel de api.kaspa.org + leurres + cellule dormante
+python3 kaspa_ingestor.py --offline    # 100 % synthétique, identique à chaque exécution
+python3 kaspa_ingestor.py --snapshot   # enregistre le trafic réel dans data/live_snapshot.json
+```
+
+Le jeu de données mélange trois sources :
+
+- **Trafic réel** : environ 300 transactions lues sur la chaîne virtuelle GHOSTDAG de Kaspa.
+- **Leurres légitimes** : pool de minage, paie, retraits d'exchange. Ils ressemblent à une dispersion
+  mais ne doivent pas être signalés.
+- **Cellule dormante injectée** : dispersion vers 20 à 25 fantômes aux montants tous distincts,
+  4 h d'hibernation, réveil en moins de 3 s (σ < 800 ms), puis sauts mêlés à des fonds propres.
+
+Si l'API est injoignable, l'ingestor utilise `data/live_snapshot.json`, puis un bruit de fond synthétique :
+la démo ne dépend jamais du réseau. Le même `--seed` donne toujours le même scénario.
+
+## Tests
+
+```bash
+python3 -m pytest -q        # tous les tests
+python3 tests/test_ingestor.py   # ingestor seul, sans pytest
+```
+
+## Démo (`app.py`)
 
 ```bash
 streamlit run app.py
 ```
 
 - **Mode autonome** : sans les autres modules, l'app lit `fixtures/` (aucun appel réseau).
-- **Mode réel** : après `./scripts/integrate.sh`, elle charge automatiquement `kaspa_ingestor`,
-  `sleep_detector` et `copilot_explainer` ; les checkpoints T0..T3 sont placés à partir du cluster le plus risqué.
+- **Mode réel** : dès que `sleep_detector` et `copilot_explainer` sont présents (après fusion de leurs
+  branches, ou dans `./scripts/integrate.sh`), elle les charge automatiquement avec `kaspa_ingestor` ;
+  les checkpoints T0..T3 sont placés à partir du cluster le plus risqué. La barre latérale indique le mode
+  en cours, et signale un repli sur les fixtures si le moteur réel échoue.
 - **Time-Lapse** : curseur `T0 Dispersion → T1 Hibernation → T2 Réveil synchronisé → T3 Propagation`,
   ou bouton ▶ Lecture. Les positions des nœuds sont fixes d'une image à l'autre.
 - **Graphe** : voisinage des clusters au centre, échantillon de bruit de fond vert autour
