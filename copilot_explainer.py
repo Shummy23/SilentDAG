@@ -106,6 +106,18 @@ def _indicators(cluster: ClusterMetrics) -> list[str]:
             wake += " Des humains agissant indépendamment ne se coordonnent pas à cette précision."
         indicators.append(wake)
 
+    if cluster.get("detected_by") == "wake":
+        count = len(cluster.get("source_addresses", []))
+        indicators.append(
+            "Cellule repérée à partir de son réveil synchronisé, sans dispersion visible depuis une "
+            f"seule adresse : fantômes financés par {_plural(count, 'adresse', 'adresses')}."
+        )
+    successors = cluster.get("successor_addresses", [])
+    if successors:
+        indicators.append(
+            f"Changements d'adresse pendant l'hibernation : {_plural(len(successors), 'adresse neuve', 'adresses neuves')} "
+            "ont reçu tout le solde d'un fantôme, puis ont été suivies à sa place."
+        )
     if cluster["collectors"]:
         count = len(cluster["collectors"])
         indicators.append(f"Fonds reçus par {_plural(count, 'adresse collectrice', 'adresses collectrices')}.")
@@ -246,7 +258,9 @@ def build_sar(cluster: ClusterMetrics) -> dict[str, Any]:
         "indicators": _indicators(cluster),
         "addresses": {
             "source": cluster["source_address"],
+            "sources": list(cluster.get("source_addresses", [cluster["source_address"]])),
             "ghosts": list(cluster["ghost_addresses"]),
+            "successors": list(cluster.get("successor_addresses", [])),
             "collectors": list(cluster["collectors"]),
             "exits": [e["address"] for e in cluster["exit_taint"]],
         },
@@ -281,8 +295,11 @@ def sar_to_markdown(sar: dict) -> str:
         "## Adresses",
         f"**Source** : `{addresses['source']}`",
     ]
-    for title, key in (("Fantômes", "ghosts"), ("Collecteurs", "collectors"), ("Sorties", "exits")):
-        lines += ["", f"**{title}** ({len(addresses[key])})", ""]
-        lines += [f"- `{a}`" for a in addresses[key]] or ["- aucune"]
+    groups = [("Fantômes", "ghosts"), ("Successeurs", "successors"), ("Collecteurs", "collectors"), ("Sorties", "exits")]
+    if len(addresses.get("sources", [])) > 1:
+        groups.insert(0, ("Financeurs", "sources"))
+    for title, key in groups:
+        lines += ["", f"**{title}** ({len(addresses.get(key, []))})", ""]
+        lines += [f"- `{a}`" for a in addresses.get(key, [])] or ["- aucune"]
     lines += ["", "## Avertissement", sar["disclaimer"], ""]
     return "\n".join(lines)

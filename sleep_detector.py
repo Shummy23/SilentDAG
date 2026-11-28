@@ -8,6 +8,14 @@
                    -> CRITICAL_SLEEPER_CELL ; réveil étalé -> CLEARED.
     4. Score     : règles + IsolationForest (random_state fixé) -> risk_score sur 100.
 
+Contre les changements d'adresse (voir docs/deep-updates.md) :
+    - succession : un fantôme qui déplace tout vers une adresse neuve, à lui seul, n'est pas
+      réveillé ; c'est la nouvelle adresse qu'on surveille ;
+    - collecteur : seulement une adresse qui reçoit d'au moins 2 fantômes ;
+    - réveil d'abord : un réveil synchronisé d'adresses dormantes, financées par peu
+      d'adresses, révèle une cellule dont la dispersion venait de plusieurs sources ;
+    - contamination datée (sorties de la dispersion) et relais 1 -> 1 non comptés comme sauts.
+
 `analyze` est une fonction pure du passé (Time-Lapse) : elle ne regarde que les
 transactions avec `block_time_ms <= as_of_ms`.
 Ne lit JAMAIS le champ `label` des transactions.
@@ -22,7 +30,7 @@ from collections import Counter, defaultdict
 import networkx as nx
 from sklearn.ensemble import IsolationForest
 
-from contracts import SOMPI_PER_KAS, Analysis, ClusterMetrics, NodeState, Transaction
+from contracts import SOMPI_PER_KAS, Analysis, ClusterMetrics, NodeState, Transaction, outpoint
 from taint_engine import propagate_taint
 
 # --- Signature de sommeil (seuils du brief) -------------------------------- #
@@ -38,6 +46,14 @@ WAKE_QUORUM = 0.8               # part des fantômes qui doit se réveiller dans
 SPREAD_TOLERANCE = 0.1          # dépenses isolées tolérées avant de disculper (au moins 1) :
                                 # une ou deux micro-dépenses ne blanchissent pas une cellule
 AMOUNT_ROUNDING_SOMPI = SOMPI_PER_KAS // 100   # arrondi à 0,01 KAS avant l'entropie
+
+# --- Changements d'adresse ------------------------------------------------- #
+MAX_SUCCESSIONS = 10            # adresses neuves suivies par fantôme avant d'abandonner
+SWEEP_MIN_SHARE = 0.95          # une succession déplace (presque) tout le solde
+COLLECTOR_MIN_GHOSTS = 2        # un collecteur regroupe les fonds de plusieurs fantômes
+MAX_RELAYS = 10                 # transferts 1 -> 1 non comptés comme sauts, par chemin
+WAKE_GROUP_MAX_FUNDERS = 5      # réveil d'abord : au plus 5 financeurs pour tout le groupe
+                                # (les dépôts de clients d'un exchange en ont des dizaines)
 
 # --- Poids du score de risque (somme = 100) -------------------------------- #
 # Chaque signal vaut entre 0 et 1, puis est multiplié par son poids. Les poids suivent
@@ -103,19 +119,40 @@ def analyze(txs: list[Transaction], as_of_ms: int | None = None) -> Analysis:
     past = sorted((tx for tx in txs if tx["block_time_ms"] <= as_of_ms), key=lambda t: t["block_time_ms"])
 
     distributions = _find_fanouts(past, POPULATION_MIN_RECIPIENTS)
-    spends = _spends_index(past)
+    index = _Index(past)
     for fanout in distributions:
-        fanout.update(_cluster_status(fanout, spends, as_of_ms))
-    _isolation_scores(distributions)
+        fanout.update(_cluster_status(fanout, index, as_of_ms))
+    candidates = [f for f in distributions if _is_sleeper_candidate(f)]
 
-    clusters = [_to_cluster(f, n) for n, f in enumerate((f for f in distributions if _is_sleeper_candidate(f)), 1)]
+    # Réveil d'abord : cellules dont on n'a pas vu la dispersion (plusieurs sources).
+    known = {a for f in candidates for a in f["ghosts"] + f["successors"]}
+    wake_groups = _find_wake_groups(past, index, known)
+    for group in wake_groups:
+        group.update(_cluster_status(group, index, as_of_ms))
+    wake_groups = [g for g in wake_groups if g["status"] == "CRITICAL_SLEEPER_CELL" and _is_sleeper_candidate(g)]
+    _isolation_scores(distributions + wake_groups)
+
+    # Identifiants chronologiques, stables d'une image à l'autre ; préfixe distinct pour le
+    # réveil d'abord, qui n'apparaît qu'au réveil et ne doit pas renuméroter les autres.
+    named = ([(f"cell-{n:03d}", f) for n, f in enumerate(candidates, 1)]
+             + [(f"wake-{n:03d}", g) for n, g in enumerate(wake_groups, 1)])
+    clusters = [_to_cluster(f, cluster_id) for cluster_id, f in named]
+    origin = {cluster_id: f for cluster_id, f in named}
 
     # Une seule propagation pour toutes les cellules : un collecteur commun affiche le même
     # pourcentage partout. Chaque cellule ne liste que les sorties atteintes par ses fonds.
     critical = [c for c in clusters if c["status"] == "CRITICAL_SLEEPER_CELL"]
-    taint = propagate_taint(past, [g for c in critical for g in c["ghost_addresses"]], as_of_ms) if critical else {}
+
+    def trace(cells: list[ClusterMetrics]) -> dict:
+        return propagate_taint(
+            past, [g for c in cells for g in c["ghost_addresses"]], as_of_ms,
+            tainted_outpoints={o for c in cells for o in origin[c["cluster_id"]]["funding_outpoints"]},
+            max_relays=MAX_RELAYS,
+        )
+
+    taint = trace(critical) if critical else {}
     for cluster in critical:
-        reached = propagate_taint(past, cluster["ghost_addresses"], as_of_ms) if len(critical) > 1 else taint
+        reached = trace([cluster]) if len(critical) > 1 else taint
         cluster["exit_taint"] = _exit_taint({a: taint[a] for a in reached if a in taint})
     daa_scores = [tx["daa_score"] for tx in past]
     return {
@@ -223,8 +260,13 @@ def _summarize_burst(burst: list[Transaction]) -> dict:
                 funded_at.setdefault(out["address"], tx["block_time_ms"])
     ghosts = sorted(received)
     entropy, cv = _amount_stats([received[g] for g in ghosts])
+    source = _main_sender(burst[0])
     return {
-        "source": _main_sender(burst[0]),
+        "origin": "fanout",
+        "source": source,
+        "sources": [source],
+        "funding_outpoints": {outpoint(tx["tx_id"], i) for tx in burst
+                              for i, out in enumerate(tx["outputs"]) if out["address"] in received},
         "ghosts": ghosts,
         "amounts": [received[g] for g in ghosts],
         "funded_at": funded_at,
@@ -258,31 +300,113 @@ def _is_sleeper_candidate(fanout: dict) -> bool:
 # Étapes 2 et 3 : dormance et réveil
 # --------------------------------------------------------------------------- #
 
-def _spends_index(txs: list[Transaction]) -> dict[str, list[Transaction]]:
-    """Pour chaque adresse, les transactions (triées par temps) où elle apparaît en entrée."""
-    spends: dict[str, list[Transaction]] = defaultdict(list)
-    for tx in txs:
-        for address in {spent["address"] for spent in tx["inputs"]}:
-            spends[address].append(tx)
-    return spends
+class _Index:
+    """Index du passé observé, construit une fois par analyse."""
+
+    def __init__(self, txs: list[Transaction]):
+        self.spends: dict[str, list[Transaction]] = defaultdict(list)    # adresse en entrée
+        self.receipts: dict[str, list[Transaction]] = defaultdict(list)  # adresse en sortie
+        self.first_tx: dict[str, str] = {}                               # première apparition
+        for tx in txs:
+            for address in {spent["address"] for spent in tx["inputs"]}:
+                self.spends[address].append(tx)
+            for address in {out["address"] for out in tx["outputs"]}:
+                self.receipts[address].append(tx)
+            for io in (*tx["inputs"], *tx["outputs"]):
+                self.first_tx.setdefault(io["address"], tx["tx_id"])
 
 
-def _cluster_status(fanout: dict, spends: dict[str, list[Transaction]], as_of_ms: int) -> dict:
+def _successor(tx: Transaction, current: str, chain: set[str], index: _Index) -> str | None:
+    """Adresse neuve qui reçoit TOUT de `current` et rien de personne d'autre, sinon None.
+
+    C'est le même portefeuille qui change d'adresse : pas un réveil. Un collecteur reçoit de
+    plusieurs fantômes, il n'est donc jamais pris pour un successeur.
+    """
+    if {spent["address"] for spent in tx["inputs"]} != {current}:
+        return None
+    destinations = {out["address"] for out in tx["outputs"]}
+    if len(destinations) != 1:
+        return None  # monnaie ou plusieurs bénéficiaires : c'est une vraie dépense
+    (dest,) = destinations
+    if dest in chain or index.first_tx.get(dest) != tx["tx_id"]:
+        return None  # adresse déjà connue
+    if _spent_by(tx, current) < SWEEP_MIN_SHARE * _balance_before(current, tx, index):
+        return None  # simple paiement : l'adresse garde l'essentiel de ses fonds
+    exclusive = all({s["address"] for s in r["inputs"]} <= chain | {current} for r in index.receipts[dest])
+    return dest if exclusive else None
+
+
+def _spent_by(tx: Transaction, address: str) -> int:
+    return sum(spent["amount_sompi"] for spent in tx["inputs"] if spent["address"] == address)
+
+
+def _balance_before(address: str, tx: Transaction, index: _Index) -> int:
+    """Solde observé de `address` juste avant `tx` (reçu moins dépensé dans la fenêtre)."""
+    time = tx["block_time_ms"]
+    received = sum(out["amount_sompi"] for r in index.receipts.get(address, ())
+                   if r["block_time_ms"] <= time and r["tx_id"] != tx["tx_id"]
+                   for out in r["outputs"] if out["address"] == address)
+    spent = sum(_spent_by(s, address) for s in index.spends.get(address, ())
+                if s["block_time_ms"] < time or (s["block_time_ms"] == time and s["tx_id"] < tx["tx_id"]))
+    return received - spent
+
+
+def _follow_wakes(fanout: dict, index: _Index, follow: bool) -> tuple[dict[str, Transaction], list[str]]:
+    """Réveil de chaque fantôme : sa première dépense, en suivant ses successions si `follow`."""
+    wakes: dict[str, Transaction] = {}
+    successors: list[str] = []
+    for ghost in fanout["ghosts"]:
+        current, after, chain = ghost, fanout["funded_at"][ghost], {ghost}
+        while True:
+            tx = next((t for t in index.spends.get(current, ())
+                       if t["block_time_ms"] > after or (current != ghost and t["block_time_ms"] == after)), None)
+            if tx is None:
+                break
+            dest = _successor(tx, current, chain, index) if follow and len(chain) <= MAX_SUCCESSIONS else None
+            if dest is None:
+                wakes[ghost] = tx
+                break
+            chain.add(dest)
+            successors.append(dest)
+            current, after = dest, tx["block_time_ms"]
+    return wakes, sorted(successors)
+
+
+def _cluster_status(fanout: dict, index: _Index, as_of_ms: int) -> dict:
     """Statut du cluster, instants de réveil, σ, fenêtre, hibernation et collecteurs.
 
-    Le réveil d'un fantôme est sa première dépense après son financement. On cherche la
-    fenêtre de 3 s qui réunit le plus de réveils (et non celle qui suit le tout premier) :
-    si elle contient assez de fantômes avec un σ serré, après une vraie hibernation, c'est
-    une cellule dormante. Une micro-dépense isolée ne masque donc pas un réveil groupé.
+    Deux lectures : premières dépenses brutes, ou en suivant les changements d'adresse.
+    On garde la lecture suivie si elle montre un réveil synchronisé, sinon la brute si elle
+    en montre un (un réveil groupé vers des adresses neuves reste un réveil), sinon la suivie
+    (des changements d'adresse ne comptent pas comme des dépenses qui disculpent).
+    """
+    raw_wakes, _ = _follow_wakes(fanout, index, follow=False)
+    followed_wakes, successors = _follow_wakes(fanout, index, follow=True)
+    raw = _evaluate(fanout, raw_wakes, as_of_ms)
+    followed = _evaluate(fanout, followed_wakes, as_of_ms)
+    if followed["synchronized"] or not raw["synchronized"]:
+        result, wakes = followed, followed_wakes
+        result["successors"] = successors
+    else:
+        result, wakes = raw, raw_wakes
+        result["successors"] = []
+    excluded = set(fanout["ghosts"]) | set(fanout["sources"]) | set(result["successors"])
+    critical = result["status"] == "CRITICAL_SLEEPER_CELL"
+    result["collectors"] = _collectors(wakes, excluded) if critical else []
+    del result["synchronized"]
+    return result
+
+
+def _evaluate(fanout: dict, wakes: dict[str, Transaction], as_of_ms: int) -> dict:
+    """Statut à partir des instants de réveil.
+
+    On cherche la fenêtre de 3 s qui réunit le plus de réveils (et non celle qui suit le tout
+    premier) : si elle contient assez de fantômes avec un σ serré, après une vraie hibernation,
+    c'est une cellule dormante. Une micro-dépense isolée ne masque donc pas un réveil groupé.
 
     Le cluster n'est disculpé que si les dépenses isolées dépassent la tolérance : c'est
     alors un comportement de clients (exchange), pas de bots coordonnés.
     """
-    wakes: dict[str, Transaction] = {}
-    for ghost in fanout["ghosts"]:
-        wake = next((tx for tx in spends.get(ghost, ()) if tx["block_time_ms"] > fanout["funded_at"][ghost]), None)
-        if wake is not None:
-            wakes[ghost] = wake
     wake_times = sorted(tx["block_time_ms"] for tx in wakes.values())
     burst = _densest_wake_burst(wake_times)
     sigma = statistics.pstdev(burst) if len(burst) >= 2 else None
@@ -306,8 +430,8 @@ def _cluster_status(fanout: dict, spends: dict[str, list[Transaction]], as_of_ms
     critical = status == "CRITICAL_SLEEPER_CELL"
     return {
         "status": status,
+        "synchronized": synchronized,
         "wake_count": len(wakes),
-        "collectors": _collectors(fanout, wakes.values()) if critical else [],
         "hibernation_ms": hibernation,
         "wake_sigma_ms": round(sigma, 1) if critical else None,
         "wake_window_ms": burst[-1] - burst[0] if critical else None,
@@ -328,15 +452,95 @@ def _densest_wake_burst(wake_times: list[int]) -> list[int]:
     return best
 
 
-def _collectors(fanout: dict, wake_txs) -> list[str]:
-    """Destinataires des réveils (hors fantômes et source), du plus gros au plus petit montant reçu."""
-    excluded = set(fanout["ghosts"]) | {fanout["source"]}
+def _collectors(wakes: dict[str, Transaction], excluded: set[str]) -> list[str]:
+    """Adresses qui reçoivent les réveils d'au moins 2 fantômes, du plus gros montant au plus petit.
+
+    Une adresse alimentée par un seul fantôme (sa monnaie, son successeur) n'est pas un
+    collecteur : elle reste suivie par la contamination.
+    """
     received: Counter = Counter()
-    for tx in {tx["tx_id"]: tx for tx in wake_txs}.values():  # une transaction peut réveiller plusieurs fantômes
+    fed_by: dict[str, set[str]] = defaultdict(set)
+    for ghost, tx in wakes.items():
+        for out in tx["outputs"]:
+            if out["address"] not in excluded:
+                fed_by[out["address"]].add(ghost)
+    for tx in {tx["tx_id"]: tx for tx in wakes.values()}.values():  # une transaction peut réveiller plusieurs fantômes
         for out in tx["outputs"]:
             if out["address"] not in excluded:
                 received[out["address"]] += out["amount_sompi"]
-    return sorted(received, key=lambda a: (-received[a], a))
+    collectors = [a for a in received if len(fed_by[a]) >= COLLECTOR_MIN_GHOSTS]
+    return sorted(collectors, key=lambda a: (-received[a], a))
+
+
+def _find_wake_groups(txs: list[Transaction], index: _Index, known: set[str]) -> list[dict]:
+    """Réveil d'abord : adresses dormantes qui dépensent ensemble, remontées jusqu'à leurs financeurs.
+
+    Couvre une dispersion faite depuis plusieurs adresses sans lien visible : aucune n'atteint
+    15 destinataires, mais leurs fantômes se réveillent ensemble. Avant ce réveil, une telle
+    cellule reste invisible : c'est une limite assumée.
+
+    Garde-fou : un exchange qui balaie ses adresses de dépôt produit aussi un réveil groupé,
+    mais ses dépôts viennent de dizaines de clients. On exige au plus WAKE_GROUP_MAX_FUNDERS
+    financeurs pour tout le groupe.
+    """
+    dormant = []
+    for address, spent in index.spends.items():
+        if address in known:
+            continue
+        wake = spent[0]
+        funding = [r for r in index.receipts.get(address, ())
+                   if r["inputs"] and r["block_time_ms"] < wake["block_time_ms"]]
+        if funding and wake["block_time_ms"] - funding[-1]["block_time_ms"] >= DORMANCY_MIN_MS:
+            dormant.append((wake["block_time_ms"], address, funding))
+    dormant.sort(key=lambda d: (d[0], d[1]))
+
+    groups = []
+    for burst in _densest_time_windows(dormant):
+        ghosts = sorted(address for _, address, _ in burst)
+        funding = {address: f for _, address, f in burst}
+        received = {g: sum(o["amount_sompi"] for tx in funding[g] for o in tx["outputs"] if o["address"] == g)
+                    for g in ghosts}
+        funders: Counter = Counter()
+        for g in ghosts:
+            for tx in funding[g]:
+                funders[_main_sender(tx)] += received[g]
+        if len(funders) > WAKE_GROUP_MAX_FUNDERS or set(funders) & set(ghosts):
+            continue
+        funding_txs = sorted({tx["tx_id"]: tx for g in ghosts for tx in funding[g]}.values(),
+                             key=lambda t: (t["block_time_ms"], t["tx_id"]))
+        entropy, cv = _amount_stats([received[g] for g in ghosts])
+        groups.append({
+            "origin": "wake",
+            "source": min(funders, key=lambda a: (-funders[a], a)),
+            "sources": sorted(funders),
+            "ghosts": ghosts,
+            "amounts": [received[g] for g in ghosts],
+            "funded_at": {g: funding[g][-1]["block_time_ms"] for g in ghosts},
+            "funding_outpoints": {outpoint(tx["tx_id"], i) for tx in funding_txs
+                                  for i, out in enumerate(tx["outputs"]) if out["address"] in received},
+            "tx_ids": [tx["tx_id"] for tx in funding_txs],
+            "start_ms": funding_txs[0]["block_time_ms"],
+            "end_ms": funding_txs[-1]["block_time_ms"],
+            "entropy": entropy,
+            "cv": cv,
+        })
+    return groups
+
+
+def _densest_time_windows(items: list[tuple]) -> list[list[tuple]]:
+    """Fenêtres de moins de 3 s (sur le premier champ) d'au moins 15 éléments, sans chevauchement."""
+    best: tuple[int, int, int] | None = None
+    end = 0
+    for start in range(len(items)):
+        end = max(end, start)
+        while end < len(items) and items[end][0] - items[start][0] < WAKE_WINDOW_MAX_MS:
+            end += 1
+        if best is None or end - start > best[0]:
+            best = (end - start, start, end)
+    if best is None or best[0] < FANOUT_MIN_RECIPIENTS:
+        return []
+    _, start, end = best
+    return _densest_time_windows(items[:start]) + [items[start:end]] + _densest_time_windows(items[end:])
 
 
 # --------------------------------------------------------------------------- #
@@ -398,10 +602,13 @@ def _risk_score(fanout: dict) -> float:
 # Assemblage au format du contrat
 # --------------------------------------------------------------------------- #
 
-def _to_cluster(fanout: dict, number: int) -> ClusterMetrics:
+def _to_cluster(fanout: dict, cluster_id: str) -> ClusterMetrics:
     """`cluster_id` suit l'ordre chronologique des fan-outs : stable d'une image à l'autre."""
     return {
-        "cluster_id": f"cell-{number:03d}",
+        "cluster_id": cluster_id,
+        "detected_by": fanout["origin"],
+        "source_addresses": fanout["sources"],
+        "successor_addresses": fanout["successors"],
         "status": fanout["status"],
         "source_address": fanout["source"],
         "ghost_addresses": fanout["ghosts"],
@@ -446,8 +653,10 @@ def _node_states(clusters: list[ClusterMetrics], taint: dict) -> dict[str, NodeS
         if cluster["status"] == "CLEARED":
             continue
         critical = cluster["status"] == "CRITICAL_SLEEPER_CELL"
-        mark(cluster["source_address"], "SUSPECT", cluster["cluster_id"], 0.0)
-        for ghost in cluster["ghost_addresses"]:
+        if cluster.get("detected_by") != "wake":
+            # Réveil d'abord : un financeur peut être un tiers innocent (exchange) ; on ne le colore pas.
+            mark(cluster["source_address"], "SUSPECT", cluster["cluster_id"], 0.0)
+        for ghost in cluster["ghost_addresses"] + cluster.get("successor_addresses", []):
             mark(ghost, _GHOST_STATUS[cluster["status"]], cluster["cluster_id"], 100.0 if critical else 0.0)
         if critical:
             owner.update({e["address"]: cluster["cluster_id"] for e in cluster["exit_taint"]})

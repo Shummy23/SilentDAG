@@ -32,7 +32,7 @@ from pathlib import Path
 
 import requests
 
-from contracts import BLOCK_INTERVAL_MS, SOMPI_PER_KAS, Transaction, validate_transactions
+from contracts import BLOCK_INTERVAL_MS, SOMPI_PER_KAS, Transaction, outpoint, validate_transactions
 
 API_BASE = "https://api.kaspa.org"
 HTTP_TIMEOUT_S = 20
@@ -89,12 +89,19 @@ def _to_contract(api_tx: dict, chain_block: dict) -> Transaction | None:
         "block_hash": chain_block["hash"],
         "block_time_ms": int(chain_block["timestamp"]),
         "daa_score": int(chain_block["daa_score"]),
-        "inputs": [{"address": i["previous_outpoint_address"], "amount_sompi": int(i["previous_outpoint_amount"])}
-                   for i in inputs],
+        "inputs": [_input(i) for i in inputs],
         "outputs": [{"address": o["script_public_key_address"], "amount_sompi": int(o["amount"])} for o in outputs],
         "source": "live",
         "label": "background",
     }
+
+
+def _input(api_input: dict) -> dict:
+    """Entrée au format du contrat, avec la sortie exacte dépensée quand l'API la fournit."""
+    spent = {"address": api_input["previous_outpoint_address"], "amount_sompi": int(api_input["previous_outpoint_amount"])}
+    if api_input.get("previous_outpoint_hash") and api_input.get("previous_outpoint_index") is not None:
+        spent["outpoint"] = outpoint(api_input["previous_outpoint_hash"], int(api_input["previous_outpoint_index"]))
+    return spent
 
 
 def _fetch_chain_slice(blue_score_start: int) -> list[Transaction]:
@@ -155,15 +162,18 @@ class _Clock:
     def __init__(self, reference_ms: int, reference_daa: int):
         self.reference_ms, self.reference_daa = reference_ms, reference_daa
 
-    def make_tx(self, time_ms: int, inputs: list[tuple[str, int]], outputs: list[tuple[str, int]], label: str) -> Transaction:
+    def make_tx(self, time_ms: int, inputs: list[tuple[str, int]], outputs: list[tuple[str, int]], label: str,
+                outpoints: list[str] | None = None) -> Transaction:
+        """`outpoints` (facultatif) : la sortie exacte dépensée par chaque entrée, dans l'ordre."""
         time_ms -= time_ms % BLOCK_INTERVAL_MS
-        body = json.dumps([time_ms, inputs, outputs, label])
+        body = json.dumps([time_ms, inputs, outputs, label] + ([outpoints] if outpoints else []))
         return {
             "tx_id": hashlib.sha256(body.encode()).hexdigest(),
             "block_hash": hashlib.sha256(f"synthetic-block-{time_ms}".encode()).hexdigest(),
             "block_time_ms": time_ms,
             "daa_score": self.reference_daa + (time_ms - self.reference_ms) // BLOCK_INTERVAL_MS,
-            "inputs": [{"address": a, "amount_sompi": v} for a, v in inputs],
+            "inputs": [{"address": a, "amount_sompi": v, **({"outpoint": outpoints[k]} if outpoints else {})}
+                       for k, (a, v) in enumerate(inputs)],
             "outputs": [{"address": a, "amount_sompi": v} for a, v in outputs],
             "source": "synthetic",
             "label": label,
@@ -272,9 +282,12 @@ def inject_sleeper_cell(txs: list[Transaction], seed: int = 42) -> list[Transact
     funding = {g: _sompi(a) for g, a in zip(ghosts, amounts_kas)}
     batches = [ghosts[i::3] for i in range(3)]
     remaining = sum(funding.values()) + len(batches) * FEE_SOMPI + _sompi(round(rng.uniform(50, 200), 2))
+    funded_by: dict[str, str] = {}  # fantôme -> sortie exacte de la dispersion qui le finance
     for batch, offset in zip(batches, (0, 100, 300)):  # 3 transactions sur 4 blocs consécutifs
         remaining -= sum(funding[g] for g in batch) + FEE_SOMPI
-        cell.append(clock.pay(t0 + offset, source, [(g, funding[g]) for g in batch], "fanout", remaining))
+        tx = clock.pay(t0 + offset, source, [(g, funding[g]) for g in batch], "fanout", remaining)
+        funded_by.update({g: outpoint(tx["tx_id"], k) for k, g in enumerate(batch)})
+        cell.append(tx)
 
     # --- Phase 2 : hibernation = on n'émet rien ---------------------------- #
 
@@ -285,7 +298,7 @@ def inject_sleeper_cell(txs: list[Transaction], seed: int = 42) -> list[Transact
         collector = collectors[i % 3]
         collected[collector] += funding[ghost] - FEE_SOMPI
         cell.append(clock.make_tx(wake_ms + delay, [(ghost, funding[ghost])],
-                                  [(collector, funding[ghost] - FEE_SOMPI)], "wake"))
+                                  [(collector, funding[ghost] - FEE_SOMPI)], "wake", [funded_by[ghost]]))
 
     # --- Sauts suivants : dilution dans des fonds légitimes ---------------- #
     c0, c1, c2 = collectors
