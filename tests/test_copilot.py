@@ -36,7 +36,7 @@ def test_report_quotes_metrics_verbatim():
     c = cluster()
     report = copilot.explain_cluster(c)
     assert str(c["wake_sigma_ms"]) in report
-    assert f"{c['ghost_count']} adresses" in report
+    assert f"{c['ghost_count']} adresses fantômes" in report
     assert str(c["risk_score"]) in report
     for exit_wallet in c["exit_taint"]:
         assert f"{exit_wallet['taint_pct']} %" in report
@@ -107,3 +107,62 @@ def test_unfaithful_rewrite_is_rejected(monkeypatch, tamper):
     c = cluster()
     monkeypatch.setattr(copilot, "_llm_rewrite", tamper)
     assert copilot.explain_cluster(c, use_llm=True) == copilot.explain_cluster(c, use_llm=False)
+
+
+def _swap_taint(report: str) -> str:
+    return report.replace("35.8 %", "@@").replace("77.39 %", "35.8 %").replace("@@", "77.39 %")
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda r: r.replace("24 adresses fantômes", "1800 adresses fantômes"),
+    _swap_taint,
+    lambda r: r.split("### Limites")[0],
+    lambda r: r.replace("96.0 / 100", "/ 100"),
+    lambda r: r.replace("CRITICAL_SLEEPER_CELL", "CLEARED"),
+    lambda r: r + "\n999999. Montant blanchi.",
+], ids=["ghost-count", "swapped-taint", "no-limits", "no-score", "status", "leading-number"])
+def test_false_rewrites_are_rejected(monkeypatch, tamper):
+    c = cluster()
+    template = copilot.explain_cluster(c, use_llm=False)
+    assert tamper(template) != template
+    monkeypatch.setattr(copilot, "_llm_rewrite", tamper)
+    assert copilot.explain_cluster(c, use_llm=True) == template
+
+
+def test_single_wake_is_not_called_coordination():
+    c = {**cluster(), "wake_count": 1, "wake_sigma_ms": 0.0, "wake_window_ms": 0}
+    report = copilot.explain_cluster(c)
+    assert "Un seul fantôme sur 24" in report
+    assert "coordonnent" not in report and "1 fantômes" not in report
+
+
+def test_cleared_cluster_is_not_accused():
+    c = {**cluster(), "status": "CLEARED", "amount_entropy_norm": 0.0}
+    report = copilot.explain_cluster(c)
+    sar = copilot.build_sar(c)
+    markdown = copilot.sar_to_markdown(sar)
+    assert "### Ce qui a été observé" in report
+    assert sar["typology"] is None
+    for text in (report, markdown):
+        assert "suspect" not in text.lower()
+        assert "pool ou une paie" not in text and "coordonnent" not in text
+
+
+def test_float_noise_is_rounded():
+    c = cluster()
+    c["exit_taint"][2]["taint_pct"] = 35.800000000000004
+    assert "35.8 %" in copilot.explain_cluster(c)
+    assert "35.800000" not in copilot.explain_cluster(c)
+
+
+@pytest.mark.parametrize("ms, expected", [(3_569_000, "59 min"), (3_599_000, "1.0 h")])
+def test_duration_unit_follows_rounding(ms, expected):
+    assert expected in copilot._duration(ms)
+
+
+def test_installed_sdk_accepts_call_parameters():
+    anthropic = pytest.importorskip("anthropic")
+    import inspect
+
+    create = anthropic.Anthropic(api_key="test").beta.messages.create
+    assert {"output_config", "betas", "fallbacks"} <= set(inspect.signature(create).parameters)

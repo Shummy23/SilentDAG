@@ -2,8 +2,8 @@
 
 Règle « No AI Slop » : tout est calculé et décidé en amont. Le rapport est produit
 par des gabarits déterministes ; le LLM, optionnel, ne fait que le reformuler. Sa
-sortie est rejetée (retour au gabarit) si un chiffre clé manque ou si un nombre ou
-une adresse absents du gabarit apparaissent.
+sortie est rejetée (retour au gabarit) si la suite des nombres ou des adresses diffère
+de celle du gabarit, ou si le verdict, le statut, le tableau ou les limites changent.
 """
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ from contracts import ClusterMetrics
 LLM_MODEL = "claude-opus-5-5"
 NETWORK = "kaspa-mainnet"
 TYPOLOGY = "sleeper_cell_high_velocity_layering"
+LLM_TIMEOUT_S = 15.0
+# Seuil de rédaction (pas de détection) : au-dessus, les montants sont présentés comme très dispersés.
+HIGH_ENTROPY = 0.9
 DISCLAIMER = (
     "Pré-rapport généré automatiquement. Aucune identité n'est établie : il s'agit uniquement "
     "d'indices algorithmiques sur des adresses. La décision finale appartient à l'analyste."
@@ -33,8 +36,10 @@ VERDICTS = {
 SYSTEM_PROMPT = (
     "Tu reformules en français un rapport d'analyse on-chain destiné à un analyste conformité. "
     "Tu ne calcules rien et tu ne décides rien. Recopie chaque nombre et chaque adresse exactement "
-    "comme dans le rapport source (même séparateur décimal, sans arrondi ni conversion d'unité) et "
-    "n'en ajoute aucun. N'écris pas de nombre en toutes lettres. N'ajoute aucune hypothèse sur "
+    "comme dans le rapport source (même séparateur décimal, sans arrondi ni conversion d'unité), "
+    "dans le même ordre et le même nombre de fois, sans en ajouter ni en retirer. N'écris pas de "
+    "nombre en toutes lettres et ne numérote ni les listes ni les titres. Recopie à l'identique "
+    "le verdict, le statut, les lignes du tableau et le texte des limites. N'ajoute aucune hypothèse sur "
     "l'identité ou les intentions des détenteurs. Conserve les sections, le tableau et la section "
     "des limites. Réponds uniquement par le rapport en Markdown."
 )
@@ -48,41 +53,65 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 # Gabarits déterministes
 # --------------------------------------------------------------------------- #
 
+def _fmt(value: Any, digits: int = 2) -> str:
+    """Seul formatage des métriques : arrondit le bruit flottant sans ajouter de zéros."""
+    return str(round(value, digits)) if isinstance(value, float) else str(value)
+
+
+def _plural(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count < 2 else plural}"
+
+
 def _duration(ms: int) -> str:
     """Durée brute en ms, suivie d'un équivalent lisible au-delà d'une minute."""
-    if ms >= 3_600_000:
-        return f"{ms} ms (environ {ms / 3_600_000:.1f} h)"
-    if ms >= 60_000:
-        return f"{ms} ms (environ {ms / 60_000:.0f} min)"
-    return f"{ms} ms"
+    if ms < 60_000:
+        return f"{ms} ms"
+    minutes = round(ms / 60_000)  # l'unité se choisit après l'arrondi
+    if minutes < 60:
+        return f"{ms} ms (environ {minutes} min)"
+    return f"{ms} ms (environ {ms / 3_600_000:.1f} h)"
 
 
 def _indicators(cluster: ClusterMetrics) -> list[str]:
     """Faits observés, dans un ordre fixe. N'affirme que ce que les métriques montrent."""
+    cleared = cluster["status"] == "CLEARED"
+    ghosts = cluster["ghost_count"]
+    wakes = cluster["wake_count"]
+
+    amounts = (
+        f"Entropie normalisée des montants : {_fmt(cluster['amount_entropy_norm'], 4)} (0 = tous égaux, "
+        f"1 = tous distincts), coefficient de variation : {_fmt(cluster['amount_cv'], 4)}."
+    )
+    if not cleared and cluster["amount_entropy_norm"] >= HIGH_ENTROPY:
+        amounts += " Un versement de pool ou une paie présente généralement un profil différent."
     indicators = [
-        f"Dispersion de {cluster['fanout_total_kas']} KAS vers {cluster['ghost_count']} adresses "
-        f"fantômes en {cluster['fanout_duration_ms']} ms.",
-        f"Entropie normalisée des montants : {cluster['amount_entropy_norm']} (0 = tous égaux, "
-        f"1 = tous distincts), coefficient de variation : {cluster['amount_cv']}. Un versement de "
-        "pool ou une paie présente généralement un profil différent.",
+        f"Dispersion de {_fmt(cluster['fanout_total_kas'])} KAS vers "
+        f"{_plural(ghosts, 'adresse fantôme', 'adresses fantômes')} en {cluster['fanout_duration_ms']} ms.",
+        amounts,
     ]
-    if cluster["wake_count"]:
-        indicators.append(f"Hibernation avant le premier réveil : {_duration(cluster['hibernation_ms'])}.")
-    else:
+
+    if not wakes:
         indicators.append(f"Aucun réveil observé ; inactivité à ce jour : {_duration(cluster['hibernation_ms'])}.")
-    if cluster["wake_sigma_ms"] is not None:
+    else:
+        indicators.append(f"Hibernation avant le premier réveil : {_duration(cluster['hibernation_ms'])}.")
+    if wakes == 1:
+        indicators.append(f"Un seul fantôme sur {ghosts} a dépensé ses fonds à ce stade.")
+    elif wakes and cluster["wake_sigma_ms"] is not None:
         window = cluster["wake_window_ms"]
         window_text = f", fenêtre de {window} ms" if window is not None else ""
-        indicators.append(
-            f"Réveil de {cluster['wake_count']} fantômes sur {cluster['ghost_count']} avec "
-            f"σ = {cluster['wake_sigma_ms']} ms{window_text}. Des humains agissant indépendamment "
-            "ne se coordonnent pas à cette précision."
-        )
+        wake = (f"Réveil de {wakes} fantômes sur {ghosts} avec "
+                f"σ = {_fmt(cluster['wake_sigma_ms'])} ms{window_text}.")
+        # La coordination n'est affirmée que si le moteur a lui-même classé la cellule critique.
+        if cluster["status"] == "CRITICAL_SLEEPER_CELL":
+            wake += " Des humains agissant indépendamment ne se coordonnent pas à cette précision."
+        indicators.append(wake)
+
     if cluster["collectors"]:
-        indicators.append(f"Fonds reçus par {len(cluster['collectors'])} adresses collectrices.")
+        count = len(cluster["collectors"])
+        indicators.append(f"Fonds reçus par {_plural(count, 'adresse collectrice', 'adresses collectrices')}.")
     if cluster["isolation_forest_score"] is not None:
         indicators.append(
-            f"Score d'anomalie IsolationForest : {cluster['isolation_forest_score']} (1 = très anormal)."
+            f"Score d'anomalie IsolationForest : {_fmt(cluster['isolation_forest_score'])} (1 = très anormal)."
         )
     return indicators
 
@@ -91,26 +120,28 @@ def _verdict(cluster: ClusterMetrics) -> str:
     return VERDICTS.get(cluster["status"], cluster["status"])
 
 
+def _exit_row(exit_wallet: dict) -> str:
+    return (f"| `{exit_wallet['address']}` | {exit_wallet['hop']} | {_fmt(exit_wallet['taint_pct'])} % "
+            f"| {_fmt(exit_wallet['tainted_kas'])} |")
+
+
 def _exit_table(exit_taint: list[dict]) -> str:
     if not exit_taint:
         return "Aucun portefeuille de sortie contaminé à ce stade."
-    rows = ["| Adresse | Saut | % contaminé | KAS contaminés |", "|---|---|---|---|"]
-    rows += [
-        f"| `{e['address']}` | {e['hop']} | {e['taint_pct']} % | {e['tainted_kas']} |"
-        for e in exit_taint
-    ]
-    return "\n".join(rows)
+    header = ["| Adresse | Saut | % contaminé | KAS contaminés |", "|---|---|---|---|"]
+    return "\n".join(header + [_exit_row(e) for e in exit_taint])
 
 
 def _template_report(cluster: ClusterMetrics) -> str:
+    heading = "Ce qui a été observé" if cluster["status"] == "CLEARED" else "Pourquoi c'est suspect"
     return "\n".join([
         f"## Cluster `{cluster['cluster_id']}`",
         "",
         "### Verdict",
         f"**{_verdict(cluster)}** (statut `{cluster['status']}`). "
-        f"Score de risque : **{cluster['risk_score']} / 100**.",
+        f"Score de risque : **{_fmt(cluster['risk_score'])} / 100**.",
         "",
-        "### Pourquoi c'est suspect",
+        f"### {heading}",
         *[f"- {line}" for line in _indicators(cluster)],
         "",
         "### Où sont partis les fonds",
@@ -130,23 +161,25 @@ def _has_api_key() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
 
 
-def _numbers(text: str) -> set[str]:
-    text = _ADDRESS_RE.sub(" ", text)
-    text = re.sub(r"(?m)^\s*(?:#+\s*)?\d+[.)]\s", "", text)  # numérotation de listes et de titres
-    return set(_NUMBER_RE.findall(text))
+def _numbers(text: str) -> list[str]:
+    """Nombres du texte, dans l'ordre de lecture, hors chiffres contenus dans les adresses."""
+    return _NUMBER_RE.findall(_ADDRESS_RE.sub(" ", text))
+
+
+def _table_rows(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip().startswith("| `kaspa:")]
 
 
 def _is_faithful(rewrite: str, source: str, cluster: ClusterMetrics) -> bool:
-    """Vrai si la reformulation garde les chiffres clés et n'invente ni nombre ni adresse."""
-    required = [str(cluster["ghost_count"])]
-    if cluster["wake_sigma_ms"] is not None:
-        required.append(str(cluster["wake_sigma_ms"]))
-    required += [str(e["taint_pct"]) for e in cluster["exit_taint"]]
-    required += [e["address"] for e in cluster["exit_taint"]]
+    """Vrai si la reformulation conserve toutes les données du gabarit, à leur place relative."""
+    required = [_verdict(cluster), cluster["status"], DISCLAIMER]
     return (
         all(value in rewrite for value in required)
-        and _numbers(rewrite) <= _numbers(source)
-        and set(_ADDRESS_RE.findall(rewrite)) <= set(_ADDRESS_RE.findall(source))
+        # Même suite : un nombre remplacé, déplacé, ajouté ou retiré est refusé.
+        and _numbers(rewrite) == _numbers(source)
+        and _ADDRESS_RE.findall(rewrite) == _ADDRESS_RE.findall(source)
+        # Lignes entières : un pourcentage reste lié à son adresse.
+        and _table_rows(rewrite) == [_exit_row(e) for e in cluster["exit_taint"]]
     )
 
 
@@ -154,7 +187,7 @@ def _llm_rewrite(report: str) -> str:
     """Un seul appel à l'API Claude. Lève une exception si la réponse est inexploitable."""
     import anthropic  # import tardif : le mode hors-ligne ne dépend pas du paquet
 
-    client = anthropic.Anthropic(timeout=60.0, max_retries=1)
+    client = anthropic.Anthropic(timeout=LLM_TIMEOUT_S, max_retries=0)
     response = client.beta.messages.create(
         model=LLM_MODEL,
         max_tokens=16000,
@@ -185,6 +218,10 @@ def explain_cluster(cluster: ClusterMetrics, use_llm: bool | None = None) -> str
         return report
     try:
         rewrite = _llm_rewrite(report)
+    except TypeError:
+        # SDK trop ancien (paramètre inconnu) ou identifiants introuvables : à corriger, pas à ignorer.
+        _log.error("Appel LLM impossible, gabarit utilisé.", exc_info=True)
+        return report
     except Exception as exc:  # noqa: BLE001 - tout échec doit retomber sur le gabarit
         _log.warning("LLM indisponible, gabarit utilisé : %s: %s", type(exc).__name__, exc)
         return report
@@ -198,7 +235,7 @@ def build_sar(cluster: ClusterMetrics) -> dict[str, Any]:
     """Pré-rapport d'activité suspecte, sérialisable en JSON et entièrement déterministe."""
     metrics = copy.deepcopy(dict(cluster))
     narrative = " ".join([
-        f"{_verdict(cluster)}. Score de risque : {cluster['risk_score']} / 100.",
+        f"{_verdict(cluster)}. Score de risque : {_fmt(cluster['risk_score'])} / 100.",
         *_indicators(cluster),
     ])
     return {
@@ -206,7 +243,7 @@ def build_sar(cluster: ClusterMetrics) -> dict[str, Any]:
         # ClusterMetrics ne porte pas l'instant d'analyse : None si l'appelant ne l'ajoute pas.
         "generated_from_as_of_ms": metrics.get("as_of_ms"),
         "network": NETWORK,
-        "typology": TYPOLOGY,
+        "typology": None if cluster["status"] == "CLEARED" else TYPOLOGY,
         "indicators": _indicators(cluster),
         "addresses": {
             "source": cluster["source_address"],
@@ -224,11 +261,13 @@ def sar_to_markdown(sar: dict) -> str:
     """Version lisible d'un SAR produit par `build_sar`."""
     addresses = sar["addresses"]
     as_of = sar["generated_from_as_of_ms"]
+    cleared = sar["metrics"]["status"] == "CLEARED"
+    title = "rapport sur un cluster écarté" if cleared else "pré-rapport d'activité suspecte"
     lines = [
-        f"# {sar['report_id']} : pré-rapport d'activité suspecte",
+        f"# {sar['report_id']} : {title}",
         "",
         f"- Réseau : {sar['network']}",
-        f"- Typologie : {sar['typology']}",
+        f"- Typologie : {sar['typology'] or 'aucune'}",
         f"- Instant d'analyse (ms) : {as_of if as_of is not None else 'non renseigné'}",
         "",
         "## Synthèse",
