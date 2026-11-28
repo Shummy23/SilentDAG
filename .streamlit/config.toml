@@ -1,10 +1,14 @@
 [theme]
 base = "dark"
-primaryColor = "#00e5ff"
-backgroundColor = "#070b14"
-secondaryBackgroundColor = "#0f1626"
-textColor = "#e6edf3"
+primaryColor = "#d8d5cf"
+backgroundColor = "#0e0f11"
+secondaryBackgroundColor = "#17191c"
+textColor = "#e8e6e3"
+borderColor = "#272a2f"
+baseRadius = "small"
+showWidgetBorder = true
 font = "sans serif"
+codeFont = "monospace"
 
 [server]
 headless = true
@@ -12,3 +16,6 @@ runOnSave = false
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"

@@ -56,6 +56,21 @@ STATUS_LABELS = {
     "CRITICAL_SLEEPER_CELL": "Cellule dormante réveillée",
     "TAINTED": "Fonds contaminés",
 }
+CLUSTER_LABELS = {
+    "FANOUT_DETECTED": "Dispersion repérée",
+    "DORMANT": "En sommeil",
+    "CRITICAL_SLEEPER_CELL": "Cellule réveillée",
+    "CLEARED": "Disculpé",
+}
+# Chaque phase du Time-Lapse prend la couleur du statut qu'elle fait apparaître dans le graphe.
+CHECKPOINT_COLORS = {
+    "T0": NODE_STATUSES["SUSPECT"],
+    "T1": NODE_STATUSES["DORMANT"],
+    "T2": NODE_STATUSES["CRITICAL_SLEEPER_CELL"],
+    "T3": NODE_STATUSES["TAINTED"],
+}
+BACKGROUND = "#0e0f11"     # même valeur que .streamlit/config.toml
+MUTED = "#8a8f98"
 CLUSTER_COLORS = {
     "FANOUT_DETECTED": NODE_STATUSES["SUSPECT"],
     "DORMANT": NODE_STATUSES["DORMANT"],
@@ -345,17 +360,42 @@ def copilot_outputs(cluster: dict, explain=None, sar_builder=None) -> tuple[str,
 
 CSS = """
 <style>
-.block-container {padding-top: 3.2rem; max-width: 1500px;}
-h1, h2, h3 {letter-spacing: .02em;}
-.sd-title {font-size: 2.4rem; font-weight: 800; margin: 0; line-height: 1.1;}
-.sd-title span {color: #00e5ff;}
-.sd-sub {color: #8b9bb4; margin: .1rem 0 1rem;}
-.sd-pill {display:inline-block; padding:.15rem .6rem; border-radius:999px; font-size:.8rem;
-          font-weight:600; border:1px solid currentColor;}
-.sd-legend {display:flex; flex-wrap:wrap; gap:.9rem; font-size:.85rem; color:#c9d4e3; margin:.2rem 0 .6rem;}
-.sd-dot {display:inline-block; width:.7rem; height:.7rem; border-radius:50%; margin-right:.35rem; vertical-align:-1px;}
-div[data-testid="stMetric"] {background:#0f1626; border:1px solid #1f2b44; border-radius:10px; padding:.7rem .9rem;}
-div[data-testid="stMetricValue"] {color:#00e5ff; font-size:1.7rem;}
+.block-container {padding-top: 2.2rem; max-width: 1500px;}
+h1, h2, h3 {letter-spacing: 0; font-weight: 600;}
+.sd-mono, .sd-num {font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+                   font-variant-numeric: tabular-nums;}
+div[data-testid="stMetricValue"] {font-variant-numeric: tabular-nums;}
+/* Le curseur sert à naviguer ; la frise des phases affiche déjà l'instant courant. */
+div[data-testid="stSliderThumbValue"], div[data-testid="stSliderTickBarMin"],
+div[data-testid="stSliderTickBarMax"] {display:none;}
+/* Rapport du copilote : titres à l'échelle d'un panneau latéral. */
+.st-key-sd_report h1, .st-key-sd_report h2 {font-size:1.1rem; padding:.2rem 0;}
+.st-key-sd_report h3 {font-size:.95rem; color:#b9bcc2; padding:.6rem 0 .2rem;}
+.st-key-sd_report p, .st-key-sd_report li {font-size:.9rem;}
+.sd-head {display:flex; align-items:baseline; justify-content:space-between; gap:1rem; flex-wrap:wrap;
+          border-bottom:1px solid #272a2f; padding-bottom:.7rem; margin-bottom:1rem;}
+.sd-title {font-size:1.35rem; font-weight:650; margin:0; letter-spacing:-.01em;}
+.sd-sub {color:#8a8f98; font-size:.9rem;}
+.sd-case {color:#8a8f98; font-size:.85rem;}
+.sd-case b {color:#e8e6e3; font-weight:600;}
+.sd-phases {display:grid; grid-template-columns:repeat(4, 1fr); gap:0; margin:.2rem 0 .4rem;}
+.sd-phase {padding:.55rem .7rem .5rem; border-top:3px solid #272a2f; color:#8a8f98; font-size:.82rem;}
+.sd-phase b {display:block; color:#b9bcc2; font-weight:600; font-size:.9rem;}
+.sd-phase.on {color:#c9ccd1;}
+.sd-phase.on b {color:#f2f0ed;}
+.sd-phase.past b {color:#d4d2ce;}
+.sd-status {display:inline-flex; align-items:center; gap:.45rem; font-size:.85rem; font-weight:600;
+            padding:.2rem .55rem; border:1px solid #2d3036; border-radius:4px; background:#17191c;}
+.sd-dot {display:inline-block; width:.62rem; height:.62rem; border-radius:50%; flex:none;}
+.sd-legend {display:flex; flex-wrap:wrap; gap:.4rem 1.1rem; font-size:.82rem; color:#b9bcc2; margin:.1rem 0 .5rem;}
+.sd-legend > span {display:inline-flex; align-items:center; gap:.4rem;}
+.sd-risk {margin:.6rem 0 .9rem;}
+.sd-risk-top {display:flex; justify-content:space-between; font-size:.82rem; color:#8a8f98; margin-bottom:.3rem;}
+.sd-risk-top .sd-num {color:#f2f0ed; font-size:1.05rem; font-weight:600;}
+.sd-bar {height:6px; background:#22252a; border-radius:3px; overflow:hidden;}
+.sd-bar > div {height:100%;}
+div[data-testid="stMetric"] {border-top:1px solid #272a2f; padding:.55rem 0 .2rem;}
+div[data-testid="stMetricValue"] {color:#f2f0ed; font-size:1.6rem; font-weight:600;}
 </style>
 """
 
@@ -365,9 +405,9 @@ GRAPH_OPTIONS = json.dumps({
     "interaction": {"hover": True, "tooltipDelay": 80, "zoomView": True, "dragNodes": True},
     "edges": {"smooth": {"type": "continuous"}},
 })
-GRAPH_CSS = ("<style>html,body{margin:0;background:#070b14;}"
-             "#mynetwork{border:none!important;background:#070b14!important;}"
-             ".card{border:none!important;background:#070b14!important;}</style>")
+GRAPH_CSS = (f"<style>html,body{{margin:0;background:{BACKGROUND};}}"
+             f"#mynetwork{{border:none!important;background:{BACKGROUND}!important;}}"
+             f".card{{border:none!important;background:{BACKGROUND}!important;}}</style>")
 _EXTERNAL_ASSET = re.compile(r'<(?:link|script)\b[^>]*(?:href|src)="(?:https?:|\.\./node_modules)[^"]*"[^>]*>(?:\s*</script>)?', re.S)
 
 
@@ -396,8 +436,8 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
         return
     import streamlit.components.v1 as components
 
-    net = Network(height="640px", width="100%", directed=True, bgcolor="#070b14",
-                  font_color="#e6edf3", cdn_resources="in_line")
+    net = Network(height="640px", width="100%", directed=True, bgcolor=BACKGROUND,
+                  font_color="#e8e6e3", cdn_resources="in_line")
     for address in sorted(visible):
         state = node_state(frame, address)
         status = state["status"]
@@ -410,12 +450,12 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
         net.add_node(address, label=node_label(frame, address), title=tooltip, x=x, y=y,
                      color=NODE_STATUSES[status], size=NODE_SIZES[status], shape="dot",
                      borderWidth=2 if status != "LEGIT" else 1,
-                     font={"size": 26, "color": "#ffffff", "strokeWidth": 3, "strokeColor": "#070b14"})
+                     font={"size": 26, "color": "#ffffff", "strokeWidth": 3, "strokeColor": BACKGROUND})
     for (a, b), e in edges.items():
         if a in visible and b in visible:
             flagged = node_state(frame, a)["status"] != "LEGIT" and node_state(frame, b)["status"] != "LEGIT"
             net.add_edge(a, b, title=f"{kas(e['amount_sompi']):,.2f} KAS · {e['tx_count']} tx",
-                         color="#ff4d6d" if flagged else "#2a3a5a", width=2 if flagged else 1,
+                         color="#b8463c" if flagged else "#2b2f36", width=2 if flagged else 1,
                          arrows="to")
     # set_options remplace TOUTES les options pyvis : la physique doit être coupée ici,
     # sinon les nœuds bougent d'une image à l'autre.
@@ -427,26 +467,49 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
         components.html(html, height=660, scrolling=False)
 
 
+def phase_strip(frames: dict[str, dict], current: str) -> str:
+    """Frise des 4 phases : instant relatif à T0, phase courante soulignée de sa couleur."""
+    origin = frames[CHECKPOINTS[0]]["meta"]["as_of_ms"]
+    position = CHECKPOINTS.index(current)
+    cells = []
+    for k, name in enumerate(CHECKPOINTS):
+        title = CHECKPOINT_LABELS[name].split(" · ", 1)[1]
+        offset = frames[name]["meta"]["as_of_ms"] - origin
+        when = "début" if k == 0 else f"+{format_duration(offset)}"
+        state = "on" if k == position else ("past" if k < position else "")
+        border = CHECKPOINT_COLORS[name] if k <= position else "#272a2f"
+        cells.append(f'<div class="sd-phase {state}" style="border-top-color:{border}">'
+                     f'<b>{name} · {title}</b><span class="sd-mono">{when}</span></div>')
+    return f'<div class="sd-phases">{"".join(cells)}</div>'
+
+
 def render_cluster_panel(st, frame: dict) -> None:
     import pandas as pd
 
     clusters = sorted(frame["clusters"], key=lambda c: -c["risk_score"])
-    st.subheader("Copilote analyste")
+    st.subheader("Dossier")
     if not clusters:
         st.info("Aucun cluster suspect à cet instant.")
         return
     index = st.selectbox(
         "Cluster", range(len(clusters)),
-        format_func=lambda i: f"{clusters[i]['cluster_id']} · {clusters[i]['status']} · {clusters[i]['risk_score']:.0f}/100")
+        format_func=lambda i: (f"{clusters[i]['cluster_id']} — {CLUSTER_LABELS.get(clusters[i]['status'], clusters[i]['status'])}"
+                               f" — risque {clusters[i]['risk_score']:.0f}"))
     cluster = clusters[index]
-    color = CLUSTER_COLORS.get(cluster["status"], "#8b9bb4")
-    st.markdown(f'<span class="sd-pill" style="color:{color}">{cluster["status"]}</span>', unsafe_allow_html=True)
-    st.progress(min(1.0, cluster["risk_score"] / 100), text=f"Risque {cluster['risk_score']:.0f}/100")
+    color = CLUSTER_COLORS.get(cluster["status"], MUTED)
+    label = CLUSTER_LABELS.get(cluster["status"], cluster["status"])
+    risk = min(100.0, max(0.0, cluster["risk_score"]))
+    st.markdown(
+        f'<span class="sd-status"><span class="sd-dot" style="background:{color}"></span>{label}</span>'
+        f'<div class="sd-risk"><div class="sd-risk-top"><span>Note de risque</span>'
+        f'<span><span class="sd-num">{risk:.0f}</span> / 100</span></div>'
+        f'<div class="sd-bar"><div style="width:{risk:.0f}%;background:{color}"></div></div></div>',
+        unsafe_allow_html=True)
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Fantômes", cluster["ghost_count"])
     c2.metric("Hibernation", format_duration(cluster["hibernation_ms"]))
-    c3.metric("σ réveil", format_duration(cluster["wake_sigma_ms"]))
+    c3.metric("Écart-type réveil", format_duration(cluster["wake_sigma_ms"]))
     if cluster["wake_window_ms"]:
         window = cluster["wake_window_ms"]
         st.caption(f"Fenêtre de réveil {window} ms = **{window / BLOCK_INTERVAL_MS:.0f} blocs Kaspa** "
@@ -457,13 +520,13 @@ def render_cluster_panel(st, frame: dict) -> None:
     key = json.dumps(cluster, sort_keys=True)
     explanation, sar, sar_md, errors = copilot_outputs(
         cluster, explain=lambda _c: cached_explain(key), sar_builder=lambda _c: cached_sar(key))
-    with st.container(border=True):
+    with st.container(border=True, key="sd_report"):
         st.markdown(explanation)
     if errors:
         st.caption(f"Copilote partiellement indisponible ({' · '.join(errors)}) : aperçu intégré à la place.")
 
     if cluster["exit_taint"]:
-        st.markdown("**Où sont partis les fonds**")
+        st.markdown("##### Où sont partis les fonds")
         df = pd.DataFrame(cluster["exit_taint"])
         df["address"] = df["address"].map(short_address)
         st.dataframe(df.rename(columns={"address": "Adresse", "hop": "Saut", "taint_pct": "% contaminé",
@@ -484,11 +547,11 @@ def render_cluster_panel(st, frame: dict) -> None:
 def main() -> None:
     import streamlit as st
 
-    st.set_page_config(page_title="SilentDAG", page_icon="🛰️", layout="wide")
+    st.set_page_config(page_title="SilentDAG", page_icon=":material/hub:", layout="wide")
     st.markdown(CSS, unsafe_allow_html=True)
 
     with st.sidebar:
-        st.markdown("### SilentDAG")
+        st.markdown("#### Réglages")
         engine_slot = st.empty()  # rempli après le chargement : dépend d'un éventuel repli
         st.caption(f"Copilote : **{'module réel' if COPILOT_LIVE else 'aperçu intégré'}**")
         use_live = False
@@ -506,10 +569,12 @@ def main() -> None:
     if data_error:
         st.sidebar.warning(f"Moteur réel indisponible ({data_error}) : démo sur les fixtures.")
 
-    st.markdown('<div class="sd-title">Silent<span>DAG</span></div>', unsafe_allow_html=True)
-    st.markdown('<div class="sd-sub">Détection en temps réel des cellules dormantes sur le BlockDAG Kaspa · '
-                'signature de sommeil, contamination UTXO, rapport explicable · zéro KYC</div>',
-                unsafe_allow_html=True)
+    st.markdown(
+        '<div class="sd-head"><div><div class="sd-title">SilentDAG</div>'
+        '<div class="sd-sub">Cellules dormantes sur le BlockDAG Kaspa : dispersion, sommeil, réveil groupé.</div></div>'
+        f'<div class="sd-case">Source : <b>{engine_label(data_error)}</b> · '
+        f'<span class="sd-mono">{format_int(len(txs))}</span> transactions</div></div>',
+        unsafe_allow_html=True)
 
     labels = [CHECKPOINT_LABELS[c] for c in CHECKPOINTS]
     st.session_state.setdefault("frame_label", labels[0])
@@ -527,12 +592,14 @@ def main() -> None:
     play_col, slider_col = st.columns([1, 7])
     with play_col:
         st.write("")
-        st.button("⏸ Pause" if st.session_state.playing else "▶ Lecture",
+        st.button("Pause" if st.session_state.playing else "Lecture",
                   on_click=toggle_playback, **full_width())
     with slider_col:
-        current = st.select_slider("Time-Lapse", options=labels, key="frame_label")
+        current = st.select_slider("Instant observé", options=labels, key="frame_label",
+                                   label_visibility="collapsed")
 
     name = CHECKPOINTS[labels.index(current)]
+    st.markdown(phase_strip(frames, name), unsafe_allow_html=True)
     frame = frames[name]
     previous = frames[CHECKPOINTS[max(0, labels.index(current) - 1)]]
     meta, prev_meta = frame["meta"], previous["meta"]
@@ -542,8 +609,9 @@ def main() -> None:
               delta=format_int(meta["blocks_analyzed"] - prev_meta["blocks_analyzed"]) if name != "T0" else None)
     k2.metric("Latence d'analyse", f"{meta['analysis_latency_ms']:.1f} ms")
     k3.metric("Cellules dormantes", meta["dormant_cells"])
+    risk_change = round(meta["max_risk_score"]) - round(prev_meta["max_risk_score"])
     k4.metric("Risque max", f"{meta['max_risk_score']:.0f}/100",
-              delta=f"{meta['max_risk_score'] - prev_meta['max_risk_score']:+.0f}" if name != "T0" else None,
+              delta=f"{risk_change:+d}" if name != "T0" and risk_change else None,  # pas de « +0 » rouge
               delta_color="inverse")
 
     graph_col, panel_col = st.columns([3, 2], gap="large")
@@ -551,7 +619,7 @@ def main() -> None:
         counts = status_counts(frame)
         legend = "".join(
             f'<span><span class="sd-dot" style="background:{color}"></span>{STATUS_LABELS[s]}'
-            f'{f" ({counts[s]})" if s in counts else ""}</span>'
+            f'{f" <span class=sd-num>{counts[s]}</span>" if s in counts else ""}</span>'
             for s, color in NODE_STATUSES.items())
         st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
         visible = visible_nodes(focus, seen, meta["as_of_ms"])
