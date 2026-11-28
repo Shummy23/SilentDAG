@@ -1,0 +1,537 @@
+"""SilentDAG — interface de démo (branche feat/app).
+
+    streamlit run app.py
+
+Fonctionne seule avec les fixtures, et bascule automatiquement sur les vrais
+modules (kaspa_ingestor, sleep_detector, copilot_explainer) dès qu'ils sont
+présents après l'intégration. Aucun appel réseau au démarrage.
+"""
+from __future__ import annotations
+
+import json
+import random
+import re
+import time
+from pathlib import Path
+
+from contracts import (
+    BLOCK_INTERVAL_MS,
+    NODE_STATUSES,
+    SOMPI_PER_KAS,
+    validate_analysis,
+)
+
+ROOT = Path(__file__).resolve().parent
+FIXTURES = ROOT / "fixtures"
+
+# --------------------------------------------------------------------------- #
+# Modules des autres branches : chargés s'ils existent, sinon fixtures.
+# --------------------------------------------------------------------------- #
+try:
+    from kaspa_ingestor import build_demo_dataset
+    from sleep_detector import analyze
+
+    ENGINE_LIVE = True
+except ImportError:
+    ENGINE_LIVE = False
+
+try:
+    from copilot_explainer import build_sar, explain_cluster, sar_to_markdown
+
+    COPILOT_LIVE = True
+except ImportError:
+    COPILOT_LIVE = False
+
+CHECKPOINTS = ("T0", "T1", "T2", "T3")
+CHECKPOINT_LABELS = {
+    "T0": "T0 · Dispersion",
+    "T1": "T1 · Hibernation",
+    "T2": "T2 · Réveil synchronisé",
+    "T3": "T3 · Propagation",
+}
+STATUS_LABELS = {
+    "LEGIT": "Légitime",
+    "SUSPECT": "Suspect (fan-out)",
+    "DORMANT": "Dormant",
+    "CRITICAL_SLEEPER_CELL": "Cellule dormante réveillée",
+    "TAINTED": "Fonds contaminés",
+}
+CLUSTER_COLORS = {
+    "FANOUT_DETECTED": NODE_STATUSES["SUSPECT"],
+    "DORMANT": NODE_STATUSES["DORMANT"],
+    "CRITICAL_SLEEPER_CELL": NODE_STATUSES["CRITICAL_SLEEPER_CELL"],
+    "CLEARED": NODE_STATUSES["LEGIT"],
+}
+NODE_SIZES = {"LEGIT": 9, "SUSPECT": 20, "DORMANT": 22, "CRITICAL_SLEEPER_CELL": 24, "TAINTED": 30}
+ETHEREUM_BLOCK_MS = 12_000
+BACKGROUND_SAMPLE = 45
+LAYOUT_SEED = 7
+
+
+# --------------------------------------------------------------------------- #
+# Données (fonctions pures, testées dans tests/test_app.py)
+# --------------------------------------------------------------------------- #
+
+def load_fixture_transactions() -> list[dict]:
+    return json.loads((FIXTURES / "sample_transactions.json").read_text())
+
+
+def load_fixture_checkpoints() -> dict[str, dict]:
+    return json.loads((FIXTURES / "sample_analysis.json").read_text())["checkpoints"]
+
+
+def derive_checkpoints(txs: list[dict], final: dict) -> dict[str, int]:
+    """Place T0..T3 sur la chronologie à partir du cluster le plus risqué.
+
+    T0 = fin du fan-out, T1 = milieu de l'hibernation, T2 = fin du réveil,
+    T3 = dernier bloc observé. Sans cluster, on découpe la période en quatre.
+    """
+    times = [t["block_time_ms"] for t in txs]
+    start, end = min(times), max(times)
+    clusters = sorted(final.get("clusters", []), key=lambda c: -c["risk_score"])
+    by_id = {t["tx_id"]: t["block_time_ms"] for t in txs}
+    fanout_times = [by_id[i] for i in clusters[0]["fanout_tx_ids"] if i in by_id] if clusters else []
+    if not fanout_times:
+        step = (end - start) // 4
+        return {name: start + step * (k + 1) for k, name in enumerate(CHECKPOINTS)}
+
+    cluster = clusters[0]
+    fanout_end = max(fanout_times)
+    wake_start = fanout_end + cluster["hibernation_ms"]
+    wake_end = wake_start + (cluster["wake_window_ms"] or 0)
+    points = {
+        "T0": fanout_end + 2_000,
+        "T1": fanout_end + cluster["hibernation_ms"] // 2,
+        "T2": wake_end + 1_200,
+        "T3": end,
+    }
+    # Garantit un ordre strictement croissant, borné à la période observée.
+    previous = start
+    for name in CHECKPOINTS:
+        points[name] = min(max(points[name], previous + 1), end)
+        previous = points[name]
+    return points
+
+
+def build_edges(txs: list[dict], as_of_ms: int | None = None) -> dict[tuple[str, str], dict]:
+    """Arêtes expéditeur -> destinataire agrégées (rendu de monnaie exclu)."""
+    edges: dict[tuple[str, str], dict] = {}
+    for t in txs:
+        if as_of_ms is not None and t["block_time_ms"] > as_of_ms:
+            break
+        senders = {i["address"] for i in t["inputs"]}
+        if not senders:
+            continue
+        sender = t["inputs"][0]["address"]
+        for o in t["outputs"]:
+            if o["address"] in senders:
+                continue
+            e = edges.setdefault((sender, o["address"]), {"amount_sompi": 0, "tx_count": 0, "first_ms": t["block_time_ms"]})
+            e["amount_sompi"] += o["amount_sompi"]
+            e["tx_count"] += 1
+    return edges
+
+
+def first_seen(txs: list[dict]) -> dict[str, int]:
+    seen: dict[str, int] = {}
+    for t in txs:
+        for io in (*t["inputs"], *t["outputs"]):
+            seen.setdefault(io["address"], t["block_time_ms"])
+    return seen
+
+
+def select_focus_nodes(txs: list[dict], frames: dict[str, dict],
+                       sample: int = BACKGROUND_SAMPLE, seed: int = LAYOUT_SEED) -> set[str]:
+    """Voisinage des clusters + échantillon déterministe de bruit de fond vert."""
+    flagged: set[str] = set()
+    for frame in frames.values():
+        flagged.update(frame["nodes"])
+        for c in frame["clusters"]:
+            flagged.update([c["source_address"], *c["ghost_addresses"], *c["collectors"]])
+            flagged.update(e["address"] for e in c["exit_taint"])
+    edges = build_edges(txs)
+    neighbours = {b for a, b in edges if a in flagged} | {a for a, b in edges if b in flagged}
+    focus = flagged | neighbours
+    background = sorted(first_seen(txs).keys() - focus)
+    focus.update(random.Random(seed).sample(background, min(sample, len(background))))
+    return focus
+
+
+def compute_layout(nodes: set[str], edges: dict[tuple[str, str], dict],
+                   core: set[str] | None = None) -> dict[str, tuple[float, float]]:
+    """Positions fixes pour tout le Time-Lapse : les nœuds ne sautent pas d'une image à l'autre.
+
+    Le voisinage des clusters (`core`) occupe le centre ; le bruit de fond forme un anneau autour.
+    """
+    import math
+
+    import networkx as nx
+
+    core = (core or set()) & nodes
+    background = nodes - core
+
+    def spring(subset: set[str]) -> dict:
+        g = nx.Graph()
+        g.add_nodes_from(sorted(subset))
+        g.add_edges_from((a, b) for a, b in edges if a in subset and b in subset)
+        if not subset:
+            return {}
+        return nx.spring_layout(g, seed=LAYOUT_SEED, k=2.2 / max(1, len(subset)) ** 0.5, iterations=250)
+
+    positions = {n: (float(x) * 520, float(y) * 520) for n, (x, y) in spring(core).items()}
+    inner = 650 if core else 0
+    for n, (x, y) in spring(background).items():
+        angle, radius = math.atan2(y, x), math.hypot(x, y)
+        r = inner + 380 * radius
+        positions[n] = (r * math.cos(angle), r * math.sin(angle))
+    return positions
+
+
+def core_nodes(frames: dict[str, dict], focus: set[str], edges: dict[tuple[str, str], dict]) -> set[str]:
+    """Adresses signalées à un instant quelconque, plus leurs voisins directs."""
+    flagged = {a for frame in frames.values() for a in frame["nodes"]}
+    for frame in frames.values():
+        for c in frame["clusters"]:
+            flagged.update([c["source_address"], *c["ghost_addresses"], *c["collectors"]])
+    near = {b for a, b in edges if a in flagged} | {a for a, b in edges if b in flagged}
+    return (flagged | near) & focus
+
+
+def short_address(address: str) -> str:
+    body = address.split(":", 1)[-1]
+    return f"{body[:6]}…{body[-4:]}"
+
+
+def node_state(frame: dict, address: str) -> dict:
+    return frame["nodes"].get(address, {"status": "LEGIT", "cluster_id": None, "taint_pct": 0.0})
+
+
+def node_label(frame: dict, address: str) -> str:
+    state = node_state(frame, address)
+    if state["status"] == "TAINTED":
+        return f"{state['taint_pct']:.1f} %"
+    if any(c["source_address"] == address for c in frame["clusters"]):
+        return "source"
+    return " "  # pyvis afficherait l'adresse complète si le libellé était vide
+
+
+def status_counts(frame: dict) -> dict[str, int]:
+    counts = {s: 0 for s in NODE_STATUSES if s != "LEGIT"}
+    for state in frame["nodes"].values():
+        if state["status"] in counts:
+            counts[state["status"]] += 1
+    return counts
+
+
+def full_width(func) -> dict:
+    """`width="stretch"` sur Streamlit récent, `use_container_width=True` sur les anciennes versions."""
+    import inspect
+
+    return {"width": "stretch"} if "width" in inspect.signature(func).parameters else {"use_container_width": True}
+
+
+def kas(sompi: int | float) -> float:
+    return sompi / SOMPI_PER_KAS
+
+
+def format_int(n: int) -> str:
+    return f"{n:,}".replace(",", " ")
+
+
+def format_duration(ms: int | float | None) -> str:
+    if ms is None:
+        return "—"
+    if ms < 1_000:
+        return f"{ms:.0f} ms"
+    if ms < 60_000:
+        return f"{ms / 1000:.1f} s"
+    minutes = ms / 60_000
+    return f"{minutes / 60:.1f} h" if minutes >= 90 else f"{minutes:.0f} min"
+
+
+# --------------------------------------------------------------------------- #
+# Copilote de secours (utilisé seulement si copilot_explainer est absent)
+# --------------------------------------------------------------------------- #
+
+def fallback_explain(cluster: dict) -> str:
+    sigma = cluster["wake_sigma_ms"]
+    lines = [
+        f"**Aperçu intégré** (le module copilote n'est pas chargé) — cluster `{cluster['cluster_id']}`, "
+        f"statut **{cluster['status']}**, risque **{cluster['risk_score']:.0f}/100**.",
+        "",
+        f"- Dispersion : {cluster['ghost_count']} fantômes, {cluster['fanout_total_kas']} KAS "
+        f"en {cluster['fanout_duration_ms']} ms, entropie des montants {cluster['amount_entropy_norm']}.",
+        f"- Hibernation : {format_duration(cluster['hibernation_ms'])}.",
+    ]
+    if sigma is not None:
+        lines.append(f"- Réveil : {cluster['wake_count']} fantômes, σ = {sigma} ms "
+                     f"sur une fenêtre de {cluster['wake_window_ms']} ms.")
+    else:
+        lines.append("- Réveil : pas encore observé.")
+    return "\n".join(lines)
+
+
+def fallback_sar(cluster: dict) -> dict:
+    return {
+        "report_id": f"SAR-{cluster['cluster_id']}",
+        "network": "kaspa-mainnet",
+        "typology": "sleeper_cell_high_velocity_layering",
+        "metrics": cluster,
+        "disclaimer": "Aperçu généré par l'interface : le module copilote n'est pas chargé.",
+    }
+
+
+def fallback_sar_markdown(sar: dict) -> str:
+    return f"# {sar['report_id']}\n\n```json\n{json.dumps(sar['metrics'], indent=2)}\n```\n\n_{sar['disclaimer']}_\n"
+
+
+def copilot_outputs(cluster: dict) -> tuple[str, dict, str]:
+    if COPILOT_LIVE:
+        sar = build_sar(cluster)
+        return explain_cluster(cluster), sar, sar_to_markdown(sar)
+    sar = fallback_sar(cluster)
+    return fallback_explain(cluster), sar, fallback_sar_markdown(sar)
+
+
+# --------------------------------------------------------------------------- #
+# Interface Streamlit
+# --------------------------------------------------------------------------- #
+
+CSS = """
+<style>
+.block-container {padding-top: 3.2rem; max-width: 1500px;}
+h1, h2, h3 {letter-spacing: .02em;}
+.sd-title {font-size: 2.4rem; font-weight: 800; margin: 0; line-height: 1.1;}
+.sd-title span {color: #00e5ff;}
+.sd-sub {color: #8b9bb4; margin: .1rem 0 1rem;}
+.sd-pill {display:inline-block; padding:.15rem .6rem; border-radius:999px; font-size:.8rem;
+          font-weight:600; border:1px solid currentColor;}
+.sd-legend {display:flex; flex-wrap:wrap; gap:.9rem; font-size:.85rem; color:#c9d4e3; margin:.2rem 0 .6rem;}
+.sd-dot {display:inline-block; width:.7rem; height:.7rem; border-radius:50%; margin-right:.35rem; vertical-align:-1px;}
+div[data-testid="stMetric"] {background:#0f1626; border:1px solid #1f2b44; border-radius:10px; padding:.7rem .9rem;}
+div[data-testid="stMetricValue"] {color:#00e5ff; font-size:1.7rem;}
+</style>
+"""
+
+
+GRAPH_CSS = ("<style>html,body{margin:0;background:#070b14;}"
+             "#mynetwork{border:none!important;background:#070b14!important;}"
+             ".card{border:none!important;background:#070b14!important;}</style>")
+_EXTERNAL_ASSET = re.compile(r'<(?:link|script)\b[^>]*(?:href|src)="(?:https?:|\.\./node_modules)[^"]*"[^>]*>(?:\s*</script>)?', re.S)
+
+
+def strip_external_assets(html: str) -> str:
+    """pyvis ajoute bootstrap (CDN) et des chemins node_modules inutiles : la démo reste 100 % hors-ligne."""
+    html = _EXTERNAL_ASSET.sub("", html)
+    return html.replace("</head>", GRAPH_CSS + "</head>", 1)
+
+
+def render_graph(st, frame: dict, txs: list[dict], focus: set[str],
+                 layout: dict[str, tuple[float, float]], seen: dict[str, int]) -> None:
+    try:
+        from pyvis.network import Network
+    except ImportError:
+        st.warning("pyvis n'est pas installé : `pip install -r requirements.txt`.")
+        return
+    import streamlit.components.v1 as components
+
+    as_of = frame["meta"]["as_of_ms"]
+    visible = {a for a in focus if seen.get(a, as_of + 1) <= as_of}
+    net = Network(height="640px", width="100%", directed=True, bgcolor="#070b14",
+                  font_color="#e6edf3", cdn_resources="in_line")
+    net.toggle_physics(False)
+    for address in sorted(visible):
+        state = node_state(frame, address)
+        status = state["status"]
+        x, y = layout.get(address, (0.0, 0.0))
+        tooltip = f"{address}\nStatut : {STATUS_LABELS[status]}"
+        if state.get("cluster_id"):
+            tooltip += f"\nCluster : {state['cluster_id']}"
+        if status == "TAINTED":
+            tooltip += f"\nContamination : {state['taint_pct']:.2f} %"
+        net.add_node(address, label=node_label(frame, address), title=tooltip, x=x, y=y,
+                     color=NODE_STATUSES[status], size=NODE_SIZES[status], shape="dot",
+                     borderWidth=2 if status != "LEGIT" else 1,
+                     font={"size": 26, "color": "#ffffff", "strokeWidth": 3, "strokeColor": "#070b14"})
+    for (a, b), e in build_edges(txs, as_of).items():
+        if a in visible and b in visible:
+            flagged = node_state(frame, a)["status"] != "LEGIT" and node_state(frame, b)["status"] != "LEGIT"
+            net.add_edge(a, b, title=f"{kas(e['amount_sompi']):,.2f} KAS · {e['tx_count']} tx",
+                         color="#ff4d6d" if flagged else "#2a3a5a", width=2 if flagged else 1,
+                         arrows="to")
+    net.set_options('{"interaction": {"hover": true, "tooltipDelay": 80, "zoomView": true},'
+                    ' "edges": {"smooth": {"type": "continuous"}}}')
+    html = strip_external_assets(net.generate_html())
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=660)
+    else:
+        components.html(html, height=660, scrolling=False)
+
+
+def render_cluster_panel(st, frame: dict) -> None:
+    import pandas as pd
+
+    clusters = sorted(frame["clusters"], key=lambda c: -c["risk_score"])
+    st.subheader("Copilote analyste")
+    if not clusters:
+        st.info("Aucun cluster suspect à cet instant.")
+        return
+    index = st.selectbox(
+        "Cluster", range(len(clusters)),
+        format_func=lambda i: f"{clusters[i]['cluster_id']} · {clusters[i]['status']} · {clusters[i]['risk_score']:.0f}/100")
+    cluster = clusters[index]
+    color = CLUSTER_COLORS.get(cluster["status"], "#8b9bb4")
+    st.markdown(f'<span class="sd-pill" style="color:{color}">{cluster["status"]}</span>', unsafe_allow_html=True)
+    st.progress(min(1.0, cluster["risk_score"] / 100), text=f"Risque {cluster['risk_score']:.0f}/100")
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Fantômes", cluster["ghost_count"])
+    c2.metric("Hibernation", format_duration(cluster["hibernation_ms"]))
+    c3.metric("σ réveil", format_duration(cluster["wake_sigma_ms"]))
+    if cluster["wake_window_ms"]:
+        window = cluster["wake_window_ms"]
+        st.caption(f"Fenêtre de réveil {window} ms = **{window / BLOCK_INTERVAL_MS:.0f} blocs Kaspa** "
+                   f"(soit {window / ETHEREUM_BLOCK_MS:.2f} bloc Ethereum : σ ne serait pas mesurable).")
+
+    explanation, sar, sar_md = copilot_outputs(cluster)
+    with st.container(border=True):
+        st.markdown(explanation)
+
+    if cluster["exit_taint"]:
+        st.markdown("**Où sont partis les fonds**")
+        df = pd.DataFrame(cluster["exit_taint"])
+        df["address"] = df["address"].map(short_address)
+        st.dataframe(df.rename(columns={"address": "Adresse", "hop": "Saut", "taint_pct": "% contaminé",
+                                        "tainted_kas": "KAS contaminés"}),
+                     hide_index=True, **full_width(st.dataframe))
+
+    d1, d2 = st.columns(2)
+    d1.download_button("Exporter le SAR (JSON)", json.dumps(sar, indent=2, ensure_ascii=False),
+                       file_name=f"{sar.get('report_id', cluster['cluster_id'])}.json",
+                       mime="application/json", **full_width(st.download_button))
+    d2.download_button("Exporter le SAR (Markdown)", sar_md,
+                       file_name=f"{sar.get('report_id', cluster['cluster_id'])}.md",
+                       mime="text/markdown", **full_width(st.download_button))
+    if not COPILOT_LIVE:
+        st.caption("Copilote : aperçu intégré (module `copilot_explainer` absent sur cette branche).")
+
+
+def main() -> None:
+    import streamlit as st
+
+    st.set_page_config(page_title="SilentDAG", page_icon="🛰️", layout="wide")
+    st.markdown(CSS, unsafe_allow_html=True)
+
+    with st.sidebar:
+        st.markdown("### SilentDAG")
+        st.caption(f"Moteur : **{'modules réels' if ENGINE_LIVE else 'fixtures (mode autonome)'}**")
+        st.caption(f"Copilote : **{'module réel' if COPILOT_LIVE else 'aperçu intégré'}**")
+        use_live = False
+        if ENGINE_LIVE:
+            use_live = st.toggle("Bruit de fond live (api.kaspa.org)", value=False,
+                                 help="Désactivé par défaut : la démo ne dépend jamais du réseau.")
+        sample = st.slider("Échantillon de bruit de fond", 0, 150, BACKGROUND_SAMPLE, step=5)
+        speed = st.slider("Vitesse de lecture (s par image)", 0.5, 4.0, 1.6, step=0.1)
+
+    txs, frames = load_data(use_live)
+    focus = cached_focus(use_live, sample)
+    layout = cached_layout(use_live, sample)
+    seen = first_seen(txs)
+
+    st.markdown('<div class="sd-title">Silent<span>DAG</span></div>', unsafe_allow_html=True)
+    st.markdown('<div class="sd-sub">Détection en temps réel des cellules dormantes sur le BlockDAG Kaspa · '
+                'signature de sommeil, contamination UTXO, rapport explicable · zéro KYC</div>',
+                unsafe_allow_html=True)
+
+    labels = [CHECKPOINT_LABELS[c] for c in CHECKPOINTS]
+    st.session_state.setdefault("frame_label", labels[0])
+    st.session_state.setdefault("playing", False)
+
+    play_col, slider_col = st.columns([1, 7])
+    with play_col:
+        st.write("")
+        if st.button("⏸ Pause" if st.session_state.playing else "▶ Lecture", **full_width(st.button)):
+            st.session_state.playing = not st.session_state.playing
+            if st.session_state.playing and st.session_state.frame_label == labels[-1]:
+                st.session_state.frame_label = labels[0]
+            st.rerun()
+    with slider_col:
+        current = st.select_slider("Time-Lapse", options=labels, key="frame_label")
+
+    name = CHECKPOINTS[labels.index(current)]
+    frame = frames[name]
+    previous = frames[CHECKPOINTS[max(0, labels.index(current) - 1)]]
+    meta, prev_meta = frame["meta"], previous["meta"]
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Blocs analysés", format_int(meta["blocks_analyzed"]),
+              delta=format_int(meta["blocks_analyzed"] - prev_meta["blocks_analyzed"]) if name != "T0" else None)
+    k2.metric("Latence d'analyse", f"{meta['analysis_latency_ms']:.1f} ms")
+    k3.metric("Cellules dormantes", meta["dormant_cells"])
+    k4.metric("Risque max", f"{meta['max_risk_score']:.0f}/100",
+              delta=f"{meta['max_risk_score'] - prev_meta['max_risk_score']:+.0f}" if name != "T0" else None,
+              delta_color="inverse")
+
+    graph_col, panel_col = st.columns([3, 2], gap="large")
+    with graph_col:
+        counts = status_counts(frame)
+        legend = "".join(
+            f'<span><span class="sd-dot" style="background:{color}"></span>{STATUS_LABELS[s]}'
+            f'{f" ({counts[s]})" if s in counts else ""}</span>'
+            for s, color in NODE_STATUSES.items())
+        st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
+        render_graph(st, frame, txs, focus, layout, seen)
+        st.caption(f"{format_int(meta['tx_count'])} transactions observées · "
+                   f"{len(focus)} adresses affichées (voisinage des clusters + échantillon) · "
+                   f"survolez un nœud pour le détail.")
+    with panel_col:
+        render_cluster_panel(st, frame)
+
+    if st.session_state.playing:
+        time.sleep(speed)
+        index = labels.index(current)
+        if index + 1 < len(labels):
+            st.session_state.frame_label = labels[index + 1]
+        if index + 1 >= len(labels) - 1:
+            st.session_state.playing = False
+        st.rerun()
+
+
+# --------------------------------------------------------------------------- #
+# Cache : le curseur doit répondre instantanément.
+# --------------------------------------------------------------------------- #
+
+def _cache(func):
+    import streamlit as st
+
+    return st.cache_data(show_spinner="Analyse du BlockDAG…")(func)
+
+
+@_cache
+def load_data(use_live: bool) -> tuple[list[dict], dict[str, dict]]:
+    if not ENGINE_LIVE:
+        return load_fixture_transactions(), load_fixture_checkpoints()
+    txs = build_demo_dataset(use_live=use_live)
+    final = analyze(txs)
+    points = derive_checkpoints(txs, final)
+    frames = {name: analyze(txs, as_of) for name, as_of in points.items()}
+    for frame in frames.values():
+        validate_analysis(frame)
+    return txs, frames
+
+
+@_cache
+def cached_focus(use_live: bool, sample: int) -> set[str]:
+    txs, frames = load_data(use_live)
+    return select_focus_nodes(txs, frames, sample=sample)
+
+
+@_cache
+def cached_layout(use_live: bool, sample: int) -> dict[str, tuple[float, float]]:
+    txs, frames = load_data(use_live)
+    focus, edges = cached_focus(use_live, sample), build_edges(txs)
+    return compute_layout(focus, edges, core_nodes(frames, focus, edges))
+
+
+if __name__ == "__main__":
+    main()
