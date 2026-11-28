@@ -47,3 +47,23 @@ kaspa_ingestor ──list[Transaction]──▶ sleep_detector ──▶ taint_e
 ```
 
 Formats et signatures exacts : [`contracts.py`](contracts.py).
+
+## Démo (`feat/app`)
+
+```bash
+streamlit run app.py
+```
+
+- **Mode autonome** : sans les autres modules, l'app lit `fixtures/` (aucun appel réseau).
+- **Mode réel** : après `./scripts/integrate.sh`, elle charge automatiquement `kaspa_ingestor`,
+  `sleep_detector` et `copilot_explainer` ; les checkpoints T0..T3 sont placés à partir du cluster le plus risqué.
+- **Time-Lapse** : curseur `T0 Dispersion → T1 Hibernation → T2 Réveil synchronisé → T3 Propagation`,
+  ou bouton ▶ Lecture. Les positions des nœuds sont fixes d'une image à l'autre.
+- **Graphe** : voisinage des clusters au centre, échantillon de bruit de fond vert autour
+  (taille réglable dans la barre latérale) ; % de contamination affiché sur les nœuds violets.
+- **Copilote** : explication du cluster sélectionné, tableau « où sont partis les fonds »,
+  export du SAR en JSON et Markdown.
+
+Script de démo (3 min) : lancer la lecture, s'arrêter sur T1 (24 fantômes orange, rien ne bouge),
+puis T2 (les 24 passent au rouge en 1,8 s = 18 blocs Kaspa), puis T3 (fonds contaminés en violet),
+et exporter le SAR.
