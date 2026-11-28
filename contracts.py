@@ -28,7 +28,8 @@ sleep_detector.py   (branche feat/graph-engine)
 
 taint_engine.py     (branche feat/graph-engine)
     propagate_taint(txs, tainted_sources: list[str], as_of_ms: int | None = None,
-                    max_hops: int = 3) -> dict[str, TaintInfo]
+                    max_hops: int = 3, *, tainted_outpoints: set[str] | None = None,
+                    max_relays: int = 0) -> dict[str, TaintInfo]
 
 copilot_explainer.py (branche feat/copilot)
     explain_cluster(cluster: ClusterMetrics, use_llm: bool | None = None) -> str
@@ -64,12 +65,21 @@ class TxIO(TypedDict):
     amount_sompi: int
 
 
+class TxInput(TxIO, total=False):
+    """Entrée UTXO. `outpoint` (facultatif) désigne la sortie exacte dépensée.
+
+    Format : "<tx_id>:<index>", l'index étant la position dans `outputs` de la transaction
+    qui l'a créée. Avec lui, la contamination suit chaque pièce au lieu du solde de l'adresse.
+    """
+    outpoint: str
+
+
 class Transaction(TypedDict):
     tx_id: str
     block_hash: str
     block_time_ms: int   # timestamp du bloc en millisecondes (résolution 100 ms)
     daa_score: int       # ordre GHOSTDAG ; sert de compteur de blocs analysés
-    inputs: list[TxIO]   # vide pour une coinbase
+    inputs: list[TxInput]  # vide pour une coinbase
     outputs: list[TxIO]
     source: str          # "live" (api.kaspa.org) ou "synthetic" (injecteur de démo)
     label: str           # VÉRITÉ TERRAIN pour les tests uniquement. Le détecteur ne doit JAMAIS la lire.
@@ -89,7 +99,14 @@ class ExitTaint(TypedDict):
     hop: int
 
 
-class ClusterMetrics(TypedDict):
+class _ClusterExtras(TypedDict, total=False):
+    """Champs facultatifs : les anciens producteurs (et les fixtures) restent valides sans eux."""
+    detected_by: str                # "fanout" (dispersion vue) ou "wake" (remonté depuis le réveil)
+    source_addresses: list[str]     # tous les financeurs ; un seul pour une dispersion classique
+    successor_addresses: list[str]  # adresses neuves vers lesquelles des fantômes ont tout déplacé
+
+
+class ClusterMetrics(_ClusterExtras):
     """Entrée du copilote : uniquement des métriques mathématiques, zéro donnée personnelle."""
     cluster_id: str
     status: str                    # voir CLUSTER_STATUSES
@@ -139,12 +156,24 @@ class Analysis(TypedDict):
 # --------------------------------------------------------------------------- #
 
 def _require(obj: Any, spec: type, where: str) -> None:
-    """Vérifie que `obj` est un dict contenant toutes les clés du TypedDict `spec`."""
+    """Vérifie que `obj` est un dict contenant toutes les clés obligatoires du TypedDict `spec`."""
     if not isinstance(obj, dict):
         raise ValueError(f"{where}: dict attendu, reçu {type(obj).__name__}")
-    missing = set(spec.__annotations__) - set(obj)
+    missing = set(spec.__required_keys__) - set(obj)
     if missing:
         raise ValueError(f"{where}: clés manquantes {sorted(missing)}")
+
+
+def outpoint(tx_id: str, index: int) -> str:
+    """Référence de la sortie `index` de la transaction `tx_id`."""
+    return f"{tx_id}:{index}"
+
+
+def _is_outpoint(value: Any) -> bool:
+    if not isinstance(value, str) or value.count(":") != 1:
+        return False
+    tx_id, index = value.split(":")
+    return bool(tx_id) and index.isdigit()
 
 
 def validate_transactions(txs: list[dict]) -> None:
@@ -163,6 +192,8 @@ def validate_transactions(txs: list[dict]) -> None:
                 _require(io, TxIO, f"{where}.{side}[{j}]")
                 if not isinstance(io["amount_sompi"], int) or io["amount_sompi"] < 0:
                     raise ValueError(f"{where}.{side}[{j}]: amount_sompi doit être un entier >= 0")
+                if "outpoint" in io and not _is_outpoint(io["outpoint"]):
+                    raise ValueError(f"{where}.{side}[{j}]: outpoint attendu au format '<tx_id>:<index>'")
         if tx["inputs"]:  # hors coinbase : conservation de la valeur (la différence = frais)
             if sum(o["amount_sompi"] for o in tx["outputs"]) > sum(i["amount_sompi"] for i in tx["inputs"]):
                 raise ValueError(f"{where}: les sorties dépassent les entrées")

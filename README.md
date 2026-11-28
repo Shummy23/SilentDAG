@@ -60,6 +60,9 @@ kaspa_ingestor ──list[Transaction]──▶ sleep_detector ──▶ taint_e
 
 Formats et signatures exacts : [`contracts.py`](contracts.py).
 
+Résistance aux changements d'adresse (successions, relais, réveil d'abord, traçage par sortie) :
+[`docs/deep-updates.md`](docs/deep-updates.md).
+
 ## Jeu de données (`kaspa_ingestor.py`)
 
 ```bash
