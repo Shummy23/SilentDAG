@@ -376,19 +376,15 @@ div[data-testid="stSliderTickBarMax"] {display:none;}
           border-bottom:1px solid #272a2f; padding-bottom:.7rem; margin-bottom:1rem;}
 .sd-title {font-size:1.35rem; font-weight:650; margin:0; letter-spacing:-.01em;}
 .sd-sub {color:#8a8f98; font-size:.9rem;}
-.sd-case {color:#8a8f98; font-size:.85rem;}
-.sd-case b {color:#e8e6e3; font-weight:600;}
 .sd-phases {display:grid; grid-template-columns:repeat(4, 1fr); gap:0; margin:.2rem 0 .4rem;}
 .sd-phase {padding:.55rem .7rem .5rem; border-top:3px solid #272a2f; color:#8a8f98; font-size:.82rem;}
 .sd-phase b {display:block; color:#b9bcc2; font-weight:600; font-size:.9rem;}
 .sd-phase.on {color:#c9ccd1;}
 .sd-phase.on b {color:#f2f0ed;}
 .sd-phase.past b {color:#d4d2ce;}
-.sd-status {display:inline-flex; align-items:center; gap:.45rem; font-size:.85rem; font-weight:600;
-            padding:.2rem .55rem; border:1px solid #2d3036; border-radius:4px; background:#17191c;}
-.sd-dot {display:inline-block; width:.62rem; height:.62rem; border-radius:50%; flex:none;}
+.sd-verdict {display:flex; justify-content:space-between; align-items:baseline; font-size:1.15rem; font-weight:600;}
+.sd-verdict .sd-mono {font-size:.8rem; color:#8a8f98; font-weight:400;}
 .sd-legend {display:flex; flex-wrap:wrap; gap:.4rem 1.1rem; font-size:.82rem; color:#b9bcc2; margin:.1rem 0 .5rem;}
-.sd-legend > span {display:inline-flex; align-items:center; gap:.4rem;}
 .sd-risk {margin:.6rem 0 .9rem;}
 .sd-risk-top {display:flex; justify-content:space-between; font-size:.82rem; color:#8a8f98; margin-bottom:.3rem;}
 .sd-risk-top .sd-num {color:#f2f0ed; font-size:1.05rem; font-weight:600;}
@@ -487,20 +483,21 @@ def render_cluster_panel(st, frame: dict) -> None:
     import pandas as pd
 
     clusters = sorted(frame["clusters"], key=lambda c: -c["risk_score"])
-    st.subheader("Dossier")
     if not clusters:
-        st.info("Aucun cluster suspect à cet instant.")
+        st.info("Aucun groupe suspect à cet instant.")
         return
-    index = st.selectbox(
-        "Cluster", range(len(clusters)),
-        format_func=lambda i: (f"{clusters[i]['cluster_id']} — {CLUSTER_LABELS.get(clusters[i]['status'], clusters[i]['status'])}"
-                               f" — risque {clusters[i]['risk_score']:.0f}"))
+    index = 0
+    if len(clusters) > 1:  # le choix n'apparaît que s'il y a vraiment un choix
+        index = st.selectbox(
+            "Groupe", range(len(clusters)), label_visibility="collapsed",
+            format_func=lambda i: f"{clusters[i]['cluster_id']} — {CLUSTER_LABELS.get(clusters[i]['status'], clusters[i]['status'])}")
     cluster = clusters[index]
     color = CLUSTER_COLORS.get(cluster["status"], MUTED)
     label = CLUSTER_LABELS.get(cluster["status"], cluster["status"])
     risk = min(100.0, max(0.0, cluster["risk_score"]))
     st.markdown(
-        f'<span class="sd-status"><span class="sd-dot" style="background:{color}"></span>{label}</span>'
+        f'<div class="sd-verdict"><span style="color:{color}">{label}</span>'
+        f'<span class="sd-mono">{cluster["cluster_id"]}</span></div>'
         f'<div class="sd-risk"><div class="sd-risk-top"><span>Note de risque</span>'
         f'<span><span class="sd-num">{risk:.0f}</span> / 100</span></div>'
         f'<div class="sd-bar"><div style="width:{risk:.0f}%;background:{color}"></div></div></div>',
@@ -510,23 +507,19 @@ def render_cluster_panel(st, frame: dict) -> None:
     c1.metric("Fantômes", cluster["ghost_count"])
     c2.metric("Hibernation", format_duration(cluster["hibernation_ms"]))
     c3.metric("Écart-type réveil", format_duration(cluster["wake_sigma_ms"]))
-    if cluster["wake_window_ms"]:
-        window = cluster["wake_window_ms"]
-        st.caption(f"Fenêtre de réveil {window} ms = **{window / BLOCK_INTERVAL_MS:.0f} blocs Kaspa** "
-                   f"(soit {window / ETHEREUM_BLOCK_MS:.2f} bloc Ethereum : σ ne serait pas mesurable).")
 
     # Résultats réussis mis en cache par contenu du cluster : un appel LLM par état distinct.
     # Les échecs ne sont jamais mis en cache : dès que le réseau revient, le vrai rapport réapparaît.
     key = json.dumps(cluster, sort_keys=True)
     explanation, sar, sar_md, errors = copilot_outputs(
         cluster, explain=lambda _c: cached_explain(key), sar_builder=lambda _c: cached_sar(key))
-    with st.container(border=True, key="sd_report"):
+    with st.expander("Rapport du copilote"), st.container(key="sd_report"):
         st.markdown(explanation)
     if errors:
         st.caption(f"Copilote partiellement indisponible ({' · '.join(errors)}) : aperçu intégré à la place.")
 
     if cluster["exit_taint"]:
-        st.markdown("##### Où sont partis les fonds")
+        st.markdown("##### Où est parti l'argent")
         df = pd.DataFrame(cluster["exit_taint"])
         df["address"] = df["address"].map(short_address)
         st.dataframe(df.rename(columns={"address": "Adresse", "hop": "Saut", "taint_pct": "% contaminé",
@@ -534,14 +527,12 @@ def render_cluster_panel(st, frame: dict) -> None:
                      hide_index=True, **full_width())
 
     d1, d2 = st.columns(2)
-    d1.download_button("Exporter le SAR (JSON)", json.dumps(sar, indent=2, ensure_ascii=False),
+    d1.download_button("SAR en JSON", json.dumps(sar, indent=2, ensure_ascii=False),
                        file_name=f"{sar.get('report_id', cluster['cluster_id'])}.json",
                        mime="application/json", **full_width())
-    d2.download_button("Exporter le SAR (Markdown)", sar_md,
+    d2.download_button("SAR en Markdown", sar_md,
                        file_name=f"{sar.get('report_id', cluster['cluster_id'])}.md",
                        mime="text/markdown", **full_width())
-    if not COPILOT_LIVE:
-        st.caption("Copilote : aperçu intégré (module `copilot_explainer` absent sur cette branche).")
 
 
 def main() -> None:
@@ -552,8 +543,6 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown("#### Réglages")
-        engine_slot = st.empty()  # rempli après le chargement : dépend d'un éventuel repli
-        st.caption(f"Copilote : **{'module réel' if COPILOT_LIVE else 'aperçu intégré'}**")
         use_live = False
         if ENGINE_LIVE:
             use_live = st.toggle("Bruit de fond live (api.kaspa.org)", value=False,
@@ -565,15 +554,12 @@ def main() -> None:
     focus = cached_focus(use_live, sample)
     layout = cached_layout(use_live, sample)
     seen = cached_first_seen(use_live)
-    engine_slot.caption(f"Moteur : **{engine_label(data_error)}**")
     if data_error:
         st.sidebar.warning(f"Moteur réel indisponible ({data_error}) : démo sur les fixtures.")
 
     st.markdown(
         '<div class="sd-head"><div><div class="sd-title">SilentDAG</div>'
-        '<div class="sd-sub">Cellules dormantes sur le BlockDAG Kaspa : dispersion, sommeil, réveil groupé.</div></div>'
-        f'<div class="sd-case">Source : <b>{engine_label(data_error)}</b> · '
-        f'<span class="sd-mono">{format_int(len(txs))}</span> transactions</div></div>',
+        '<div class="sd-sub">Cellules dormantes sur le BlockDAG Kaspa.</div></div></div>',
         unsafe_allow_html=True)
 
     labels = [CHECKPOINT_LABELS[c] for c in CHECKPOINTS]
@@ -604,29 +590,18 @@ def main() -> None:
     previous = frames[CHECKPOINTS[max(0, labels.index(current) - 1)]]
     meta, prev_meta = frame["meta"], previous["meta"]
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Blocs analysés", format_int(meta["blocks_analyzed"]),
-              delta=format_int(meta["blocks_analyzed"] - prev_meta["blocks_analyzed"]) if name != "T0" else None)
-    k2.metric("Latence d'analyse", f"{meta['analysis_latency_ms']:.1f} ms")
-    k3.metric("Cellules dormantes", meta["dormant_cells"])
-    risk_change = round(meta["max_risk_score"]) - round(prev_meta["max_risk_score"])
-    k4.metric("Risque max", f"{meta['max_risk_score']:.0f}/100",
-              delta=f"{risk_change:+d}" if name != "T0" and risk_change else None,  # pas de « +0 » rouge
-              delta_color="inverse")
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Blocs analysés", format_int(meta["blocks_analyzed"]))
+    k2.metric("Latence d'analyse", f"{meta['analysis_latency_ms']:.0f} ms")
+    k3.metric("Risque max", f"{meta['max_risk_score']:.0f}/100")
 
     graph_col, panel_col = st.columns([3, 2], gap="large")
     with graph_col:
-        counts = status_counts(frame)
-        legend = "".join(
-            f'<span><span class="sd-dot" style="background:{color}"></span>{STATUS_LABELS[s]}'
-            f'{f" <span class=sd-num>{counts[s]}</span>" if s in counts else ""}</span>'
-            for s, color in NODE_STATUSES.items())
+        legend = "".join(f'<span style="color:{color}">{STATUS_LABELS[s]}</span>'
+                         for s, color in NODE_STATUSES.items())
         st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
         visible = visible_nodes(focus, seen, meta["as_of_ms"])
         render_graph(st, frame, cached_edges(use_live, meta["as_of_ms"]), visible, layout)
-        st.caption(f"{format_int(meta['tx_count'])} transactions observées · "
-                   f"{len(visible)} adresses affichées (voisinage des clusters + échantillon) · "
-                   f"survolez un nœud pour le détail.")
     with panel_col:
         render_cluster_panel(st, frame)
 
