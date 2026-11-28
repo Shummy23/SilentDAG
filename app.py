@@ -105,10 +105,11 @@ def derive_checkpoints(txs: list[dict], final: dict) -> dict[str, int]:
         "T2": wake_end + 1_200,
         "T3": end,
     }
-    # Garantit un ordre strictement croissant, borné à la période observée.
+    # Ordre strictement croissant, au moins un bloc entre deux étapes. T3 peut dépasser le
+    # dernier bloc observé : analyze(txs, as_of) reste valide, et T2 ne se confond jamais avec T3.
     previous = start
     for name in CHECKPOINTS:
-        points[name] = min(max(points[name], previous + 1), end)
+        points[name] = max(points[name], previous + BLOCK_INTERVAL_MS)
         previous = points[name]
     return points
 
@@ -119,16 +120,20 @@ def build_edges(txs: list[dict], as_of_ms: int | None = None) -> dict[tuple[str,
     for t in txs:
         if as_of_ms is not None and t["block_time_ms"] > as_of_ms:
             break
-        senders = {i["address"] for i in t["inputs"]}
-        if not senders:
+        share: dict[str, int] = {}
+        for i in t["inputs"]:
+            share[i["address"]] = share.get(i["address"], 0) + i["amount_sompi"]
+        total_in = sum(share.values())
+        if not share:
             continue
-        sender = t["inputs"][0]["address"]
         for o in t["outputs"]:
-            if o["address"] in senders:
-                continue
-            e = edges.setdefault((sender, o["address"]), {"amount_sompi": 0, "tx_count": 0, "first_ms": t["block_time_ms"]})
-            e["amount_sompi"] += o["amount_sompi"]
-            e["tx_count"] += 1
+            if o["address"] in share:
+                continue  # rendu de monnaie
+            for sender, amount_in in share.items():  # chaque expéditeur, au prorata de son entrée
+                e = edges.setdefault((sender, o["address"]),
+                                     {"amount_sompi": 0, "tx_count": 0, "first_ms": t["block_time_ms"]})
+                e["amount_sompi"] += o["amount_sompi"] * amount_in // total_in if total_in else 0
+                e["tx_count"] += 1
     return edges
 
 
@@ -178,7 +183,19 @@ def compute_layout(nodes: set[str], edges: dict[tuple[str, str], dict],
             return {}
         return nx.spring_layout(g, seed=LAYOUT_SEED, k=2.2 / max(1, len(subset)) ** 0.5, iterations=250)
 
-    positions = {n: (float(x) * 520, float(y) * 520) for n, (x, y) in spring(core).items()}
+    # Le plus gros composant connexe au centre ; les petits morceaux isolés du cœur sur un cercle
+    # autour (sinon spring_layout les repousse loin et écrase le cluster principal).
+    g_core = nx.Graph()
+    g_core.add_nodes_from(core)
+    g_core.add_edges_from((a, b) for a, b in edges if a in core and b in core)
+    components = sorted(nx.connected_components(g_core), key=lambda c: (-len(c), sorted(c)))
+    positions: dict[str, tuple[float, float]] = {}
+    if components:
+        positions = {n: (float(x) * 520, float(y) * 520) for n, (x, y) in spring(components[0]).items()}
+        rest = sorted(n for c in components[1:] for n in c)
+        for k, n in enumerate(rest):
+            angle = 2 * math.pi * k / len(rest) + 0.3
+            positions[n] = (560 * math.cos(angle), 560 * math.sin(angle))
     inner = 650 if core else 0
     for n, (x, y) in spring(background).items():
         angle, radius = math.atan2(y, x), math.hypot(x, y)
@@ -188,13 +205,16 @@ def compute_layout(nodes: set[str], edges: dict[tuple[str, str], dict],
 
 
 def core_nodes(frames: dict[str, dict], focus: set[str], edges: dict[tuple[str, str], dict]) -> set[str]:
-    """Adresses signalées à un instant quelconque, plus leurs voisins directs."""
+    """Adresses signalées à un instant quelconque : elles occupent le centre du graphe.
+
+    Leurs voisins légitimes (ex. dépôts propres mélangés aux fonds sales) restent sur l'anneau
+    extérieur : leurs arêtes vers le centre montrent justement le mélange.
+    """
     flagged = {a for frame in frames.values() for a in frame["nodes"]}
     for frame in frames.values():
         for c in frame["clusters"]:
             flagged.update([c["source_address"], *c["ghost_addresses"], *c["collectors"]])
-    near = {b for a, b in edges if a in flagged} | {a for a, b in edges if b in flagged}
-    return (flagged | near) & focus
+    return flagged & focus
 
 
 def short_address(address: str) -> str:
@@ -223,11 +243,12 @@ def status_counts(frame: dict) -> dict[str, int]:
     return counts
 
 
-def full_width(func) -> dict:
-    """`width="stretch"` sur Streamlit récent, `use_container_width=True` sur les anciennes versions."""
-    import inspect
+def full_width() -> dict:
+    """`width="stretch"` sur Streamlit >= 1.50, `use_container_width=True` avant (1.40 le refuse)."""
+    import streamlit as st
 
-    return {"width": "stretch"} if "width" in inspect.signature(func).parameters else {"use_container_width": True}
+    major, minor = (int(x) for x in st.__version__.split(".")[:2])
+    return {"width": "stretch"} if (major, minor) >= (1, 50) else {"use_container_width": True}
 
 
 def kas(sompi: int | float) -> float:
@@ -285,12 +306,21 @@ def fallback_sar_markdown(sar: dict) -> str:
     return f"# {sar['report_id']}\n\n```json\n{json.dumps(sar['metrics'], indent=2)}\n```\n\n_{sar['disclaimer']}_\n"
 
 
-def copilot_outputs(cluster: dict) -> tuple[str, dict, str]:
+def copilot_outputs(cluster: dict) -> tuple[str, dict, str, str | None]:
+    """(explication, SAR, SAR en Markdown, erreur éventuelle du module réel).
+
+    Si le module copilote échoue (réseau coupé, clé invalide…), on retombe sur l'aperçu intégré :
+    la page ne doit jamais afficher une trace d'erreur pendant la démo.
+    """
+    error = None
     if COPILOT_LIVE:
-        sar = build_sar(cluster)
-        return explain_cluster(cluster), sar, sar_to_markdown(sar)
+        try:
+            sar = build_sar(cluster)
+            return explain_cluster(cluster), sar, sar_to_markdown(sar), None
+        except Exception as exc:  # noqa: BLE001 - tout échec du copilote doit retomber sur l'aperçu
+            error = f"{type(exc).__name__}: {exc}"
     sar = fallback_sar(cluster)
-    return fallback_explain(cluster), sar, fallback_sar_markdown(sar)
+    return fallback_explain(cluster), sar, fallback_sar_markdown(sar), error
 
 
 # --------------------------------------------------------------------------- #
@@ -314,6 +344,11 @@ div[data-testid="stMetricValue"] {color:#00e5ff; font-size:1.7rem;}
 """
 
 
+GRAPH_OPTIONS = json.dumps({
+    "physics": {"enabled": False},
+    "interaction": {"hover": True, "tooltipDelay": 80, "zoomView": True, "dragNodes": True},
+    "edges": {"smooth": {"type": "continuous"}},
+})
 GRAPH_CSS = ("<style>html,body{margin:0;background:#070b14;}"
              "#mynetwork{border:none!important;background:#070b14!important;}"
              ".card{border:none!important;background:#070b14!important;}</style>")
@@ -326,8 +361,12 @@ def strip_external_assets(html: str) -> str:
     return html.replace("</head>", GRAPH_CSS + "</head>", 1)
 
 
-def render_graph(st, frame: dict, txs: list[dict], focus: set[str],
-                 layout: dict[str, tuple[float, float]], seen: dict[str, int]) -> None:
+def visible_nodes(focus: set[str], seen: dict[str, int], as_of_ms: int) -> set[str]:
+    return {a for a in focus if seen.get(a, as_of_ms + 1) <= as_of_ms}
+
+
+def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: set[str],
+                 layout: dict[str, tuple[float, float]]) -> None:
     try:
         from pyvis.network import Network
     except ImportError:
@@ -335,11 +374,8 @@ def render_graph(st, frame: dict, txs: list[dict], focus: set[str],
         return
     import streamlit.components.v1 as components
 
-    as_of = frame["meta"]["as_of_ms"]
-    visible = {a for a in focus if seen.get(a, as_of + 1) <= as_of}
     net = Network(height="640px", width="100%", directed=True, bgcolor="#070b14",
                   font_color="#e6edf3", cdn_resources="in_line")
-    net.toggle_physics(False)
     for address in sorted(visible):
         state = node_state(frame, address)
         status = state["status"]
@@ -353,14 +389,15 @@ def render_graph(st, frame: dict, txs: list[dict], focus: set[str],
                      color=NODE_STATUSES[status], size=NODE_SIZES[status], shape="dot",
                      borderWidth=2 if status != "LEGIT" else 1,
                      font={"size": 26, "color": "#ffffff", "strokeWidth": 3, "strokeColor": "#070b14"})
-    for (a, b), e in build_edges(txs, as_of).items():
+    for (a, b), e in edges.items():
         if a in visible and b in visible:
             flagged = node_state(frame, a)["status"] != "LEGIT" and node_state(frame, b)["status"] != "LEGIT"
             net.add_edge(a, b, title=f"{kas(e['amount_sompi']):,.2f} KAS · {e['tx_count']} tx",
                          color="#ff4d6d" if flagged else "#2a3a5a", width=2 if flagged else 1,
                          arrows="to")
-    net.set_options('{"interaction": {"hover": true, "tooltipDelay": 80, "zoomView": true},'
-                    ' "edges": {"smooth": {"type": "continuous"}}}')
+    # set_options remplace TOUTES les options pyvis : la physique doit être coupée ici,
+    # sinon les nœuds bougent d'une image à l'autre.
+    net.set_options(GRAPH_OPTIONS)
     html = strip_external_assets(net.generate_html())
     if hasattr(st, "iframe"):
         st.iframe(html, height=660)
@@ -393,9 +430,12 @@ def render_cluster_panel(st, frame: dict) -> None:
         st.caption(f"Fenêtre de réveil {window} ms = **{window / BLOCK_INTERVAL_MS:.0f} blocs Kaspa** "
                    f"(soit {window / ETHEREUM_BLOCK_MS:.2f} bloc Ethereum : σ ne serait pas mesurable).")
 
-    explanation, sar, sar_md = copilot_outputs(cluster)
+    # Mis en cache par contenu du cluster : un seul appel LLM par état distinct, pas un par image.
+    explanation, sar, sar_md, error = cached_copilot(json.dumps(cluster, sort_keys=True))
     with st.container(border=True):
         st.markdown(explanation)
+    if error:
+        st.caption(f"Copilote indisponible ({error}) : aperçu intégré affiché.")
 
     if cluster["exit_taint"]:
         st.markdown("**Où sont partis les fonds**")
@@ -403,15 +443,15 @@ def render_cluster_panel(st, frame: dict) -> None:
         df["address"] = df["address"].map(short_address)
         st.dataframe(df.rename(columns={"address": "Adresse", "hop": "Saut", "taint_pct": "% contaminé",
                                         "tainted_kas": "KAS contaminés"}),
-                     hide_index=True, **full_width(st.dataframe))
+                     hide_index=True, **full_width())
 
     d1, d2 = st.columns(2)
     d1.download_button("Exporter le SAR (JSON)", json.dumps(sar, indent=2, ensure_ascii=False),
                        file_name=f"{sar.get('report_id', cluster['cluster_id'])}.json",
-                       mime="application/json", **full_width(st.download_button))
+                       mime="application/json", **full_width())
     d2.download_button("Exporter le SAR (Markdown)", sar_md,
                        file_name=f"{sar.get('report_id', cluster['cluster_id'])}.md",
-                       mime="text/markdown", **full_width(st.download_button))
+                       mime="text/markdown", **full_width())
     if not COPILOT_LIVE:
         st.caption("Copilote : aperçu intégré (module `copilot_explainer` absent sur cette branche).")
 
@@ -433,10 +473,12 @@ def main() -> None:
         sample = st.slider("Échantillon de bruit de fond", 0, 150, BACKGROUND_SAMPLE, step=5)
         speed = st.slider("Vitesse de lecture (s par image)", 0.5, 4.0, 1.6, step=0.1)
 
-    txs, frames = load_data(use_live)
+    txs, frames, data_error = load_data(use_live)
     focus = cached_focus(use_live, sample)
     layout = cached_layout(use_live, sample)
-    seen = first_seen(txs)
+    seen = cached_first_seen(use_live)
+    if data_error:
+        st.sidebar.warning(f"Moteur réel indisponible ({data_error}) : démo sur les fixtures.")
 
     st.markdown('<div class="sd-title">Silent<span>DAG</span></div>', unsafe_allow_html=True)
     st.markdown('<div class="sd-sub">Détection en temps réel des cellules dormantes sur le BlockDAG Kaspa · '
@@ -446,15 +488,21 @@ def main() -> None:
     labels = [CHECKPOINT_LABELS[c] for c in CHECKPOINTS]
     st.session_state.setdefault("frame_label", labels[0])
     st.session_state.setdefault("playing", False)
+    # La lecture automatique ne peut pas écrire la clé du curseur après son affichage :
+    # elle dépose l'image suivante ici, appliquée au début de l'exécution suivante.
+    if "next_frame_label" in st.session_state:
+        st.session_state.frame_label = st.session_state.pop("next_frame_label")
+
+    def toggle_playback() -> None:  # callback : exécuté avant la création des widgets
+        st.session_state.playing = not st.session_state.playing
+        if st.session_state.playing and st.session_state.frame_label == labels[-1]:
+            st.session_state.frame_label = labels[0]
 
     play_col, slider_col = st.columns([1, 7])
     with play_col:
         st.write("")
-        if st.button("⏸ Pause" if st.session_state.playing else "▶ Lecture", **full_width(st.button)):
-            st.session_state.playing = not st.session_state.playing
-            if st.session_state.playing and st.session_state.frame_label == labels[-1]:
-                st.session_state.frame_label = labels[0]
-            st.rerun()
+        st.button("⏸ Pause" if st.session_state.playing else "▶ Lecture",
+                  on_click=toggle_playback, **full_width())
     with slider_col:
         current = st.select_slider("Time-Lapse", options=labels, key="frame_label")
 
@@ -480,9 +528,10 @@ def main() -> None:
             f'{f" ({counts[s]})" if s in counts else ""}</span>'
             for s, color in NODE_STATUSES.items())
         st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
-        render_graph(st, frame, txs, focus, layout, seen)
+        visible = visible_nodes(focus, seen, meta["as_of_ms"])
+        render_graph(st, frame, cached_edges(use_live, meta["as_of_ms"]), visible, layout)
         st.caption(f"{format_int(meta['tx_count'])} transactions observées · "
-                   f"{len(focus)} adresses affichées (voisinage des clusters + échantillon) · "
+                   f"{len(visible)} adresses affichées (voisinage des clusters + échantillon) · "
                    f"survolez un nœud pour le détail.")
     with panel_col:
         render_cluster_panel(st, frame)
@@ -491,7 +540,7 @@ def main() -> None:
         time.sleep(speed)
         index = labels.index(current)
         if index + 1 < len(labels):
-            st.session_state.frame_label = labels[index + 1]
+            st.session_state.next_frame_label = labels[index + 1]
         if index + 1 >= len(labels) - 1:
             st.session_state.playing = False
         st.rerun()
@@ -507,30 +556,55 @@ def _cache(func):
     return st.cache_data(show_spinner="Analyse du BlockDAG…")(func)
 
 
+def load_engine_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str | None]:
+    """(transactions, images T0..T3, erreur). Toute défaillance du moteur réel -> fixtures."""
+    if ENGINE_LIVE:
+        try:
+            txs = build_demo_dataset(use_live=use_live)
+            if not txs:
+                raise ValueError("aucune transaction")
+            final = analyze(txs)
+            points = derive_checkpoints(txs, final)
+            frames = {name: analyze(txs, as_of) for name, as_of in points.items()}
+            for frame in frames.values():
+                validate_analysis(frame)
+            return txs, frames, None
+        except Exception as exc:  # noqa: BLE001 - la démo doit toujours pouvoir se lancer
+            return load_fixture_transactions(), load_fixture_checkpoints(), f"{type(exc).__name__}: {exc}"
+    return load_fixture_transactions(), load_fixture_checkpoints(), None
+
+
 @_cache
-def load_data(use_live: bool) -> tuple[list[dict], dict[str, dict]]:
-    if not ENGINE_LIVE:
-        return load_fixture_transactions(), load_fixture_checkpoints()
-    txs = build_demo_dataset(use_live=use_live)
-    final = analyze(txs)
-    points = derive_checkpoints(txs, final)
-    frames = {name: analyze(txs, as_of) for name, as_of in points.items()}
-    for frame in frames.values():
-        validate_analysis(frame)
-    return txs, frames
+def load_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str | None]:
+    return load_engine_data(use_live)
 
 
 @_cache
 def cached_focus(use_live: bool, sample: int) -> set[str]:
-    txs, frames = load_data(use_live)
+    txs, frames, _ = load_data(use_live)
     return select_focus_nodes(txs, frames, sample=sample)
 
 
 @_cache
 def cached_layout(use_live: bool, sample: int) -> dict[str, tuple[float, float]]:
-    txs, frames = load_data(use_live)
+    txs, frames, _ = load_data(use_live)
     focus, edges = cached_focus(use_live, sample), build_edges(txs)
     return compute_layout(focus, edges, core_nodes(frames, focus, edges))
+
+
+@_cache
+def cached_first_seen(use_live: bool) -> dict[str, int]:
+    return first_seen(load_data(use_live)[0])
+
+
+@_cache
+def cached_edges(use_live: bool, as_of_ms: int) -> dict[tuple[str, str], dict]:
+    return build_edges(load_data(use_live)[0], as_of_ms)
+
+
+@_cache
+def cached_copilot(cluster_json: str) -> tuple[str, dict, str, str | None]:
+    return copilot_outputs(json.loads(cluster_json))
 
 
 if __name__ == "__main__":

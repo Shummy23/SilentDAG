@@ -48,6 +48,17 @@ def test_derive_checkpoints_matches_story_order():
     assert points["T2"] >= f["T2"]["meta"]["as_of_ms"] - 3_000
 
 
+def test_t2_and_t3_never_collapse_when_wake_ends_at_last_block():
+    txs = app.load_fixture_transactions()
+    cluster = dict(frames()["T3"]["clusters"][0])
+    last = txs[-1]["block_time_ms"]
+    fanout_end = max(t["block_time_ms"] for t in txs if t["tx_id"] in cluster["fanout_tx_ids"])
+    cluster["hibernation_ms"] = last - fanout_end - cluster["wake_window_ms"]  # réveil fini au dernier bloc
+    points = app.derive_checkpoints(txs, {"clusters": [cluster]})
+    values = [points[c] for c in app.CHECKPOINTS]
+    assert len(set(values)) == 4 and values == sorted(values)
+
+
 def test_derive_checkpoints_without_cluster_splits_period():
     txs = app.load_fixture_transactions()
     points = app.derive_checkpoints(txs, {"clusters": []})
@@ -61,6 +72,55 @@ def test_edges_exclude_change_and_respect_time():
     early, full = app.build_edges(txs, t0), app.build_edges(txs)
     assert len(early) < len(full)
     assert all(a != b for a, b in full)
+
+
+def test_multi_input_transaction_links_every_sender():
+    tx = {"tx_id": "x", "block_time_ms": 0, "inputs": [{"address": "a", "amount_sompi": 300},
+                                                       {"address": "b", "amount_sompi": 100}],
+          "outputs": [{"address": "c", "amount_sompi": 400}]}
+    edges = app.build_edges([tx])
+    assert set(edges) == {("a", "c"), ("b", "c")}
+    assert edges[("a", "c")]["amount_sompi"] == 300 and edges[("b", "c")]["amount_sompi"] == 100
+
+
+def test_graph_physics_stays_off_after_set_options():
+    from pyvis.network import Network
+
+    net = Network()
+    net.set_options(app.GRAPH_OPTIONS)
+    assert net.options["physics"]["enabled"] is False
+
+
+def test_engine_failure_falls_back_to_fixtures(monkeypatch):
+    def boom(**_):
+        raise ConnectionError("wifi coupé")
+
+    monkeypatch.setattr(app, "ENGINE_LIVE", True)
+    monkeypatch.setattr(app, "build_demo_dataset", boom, raising=False)
+    txs, f, error = app.load_engine_data(False)
+    assert txs == app.load_fixture_transactions() and list(f) == list(app.CHECKPOINTS)
+    assert "wifi coupé" in error
+
+
+def test_engine_empty_dataset_falls_back_to_fixtures(monkeypatch):
+    monkeypatch.setattr(app, "ENGINE_LIVE", True)
+    monkeypatch.setattr(app, "build_demo_dataset", lambda **_: [], raising=False)
+    txs, _, error = app.load_engine_data(False)
+    assert txs and error
+
+
+def test_copilot_failure_falls_back_to_preview(monkeypatch):
+    def boom(*_, **__):
+        raise TimeoutError("LLM injoignable")
+
+    cluster = frames()["T3"]["clusters"][0]
+    monkeypatch.setattr(app, "COPILOT_LIVE", True)
+    monkeypatch.setattr(app, "build_sar", boom, raising=False)
+    monkeypatch.setattr(app, "explain_cluster", boom, raising=False)
+    monkeypatch.setattr(app, "sar_to_markdown", boom, raising=False)
+    explanation, sar, sar_md, error = app.copilot_outputs(cluster)
+    assert "Aperçu intégré" in explanation and sar["report_id"] in sar_md
+    assert "LLM injoignable" in error
 
 
 def test_focus_contains_every_flagged_node_and_is_deterministic():
@@ -115,7 +175,19 @@ def test_streamlit_app_runs_on_every_checkpoint():
         at.select_slider(key="frame_label").set_value(label).run()
         assert not at.exception
     risk = next(m for m in at.metric if m.label == "Risque max")
-    assert risk.value.startswith("96")
+    if not app.ENGINE_LIVE:  # valeur des fixtures ; le vrai détecteur peut donner un autre score
+        assert risk.value.startswith("96")
+
+
+def test_play_button_runs_through_to_t3_without_error():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=90).run()
+    at.sidebar.slider[1].set_value(0.5).run()  # vitesse de lecture minimale
+    at.button[0].click().run()
+    assert not at.exception
+    assert at.session_state["frame_label"] == app.CHECKPOINT_LABELS["T3"]
+    assert at.session_state["playing"] is False
 
 
 if __name__ == "__main__":
