@@ -104,7 +104,7 @@ def test_engine_failure_falls_back_to_fixtures(monkeypatch):
 
     monkeypatch.setattr(app, "ENGINE_LIVE", True)
     monkeypatch.setattr(app, "build_demo_dataset", boom, raising=False)
-    txs, f, error = app.load_engine_data(False)
+    txs, f, error = app.load_engine_data("mainnet|offline")
     assert txs == app.load_fixture_transactions() and list(f) == list(app.CHECKPOINTS)
     assert "wifi coupé" in error
 
@@ -112,7 +112,7 @@ def test_engine_failure_falls_back_to_fixtures(monkeypatch):
 def test_engine_empty_dataset_falls_back_to_fixtures(monkeypatch):
     monkeypatch.setattr(app, "ENGINE_LIVE", True)
     monkeypatch.setattr(app, "build_demo_dataset", lambda **_: [], raising=False)
-    txs, _, error = app.load_engine_data(False)
+    txs, _, error = app.load_engine_data("mainnet|offline")
     assert txs and error
 
 
@@ -175,7 +175,7 @@ def test_integrated_engine_really_runs():
 
     if not app.ENGINE_LIVE:
         pytest.skip("modules ingestor / graph-engine absents (branche seule)")
-    _, _, error = app.load_engine_data(False)
+    _, _, error = app.load_engine_data("mainnet|offline")
     assert error is None, error
 
 
@@ -246,6 +246,31 @@ def test_play_button_runs_through_to_t3_without_error():
     assert at.session_state["playing"] is False
 
 
+def test_live_window_keeps_only_the_last_minute():
+    old = {"tx_id": "old", "block_time_ms": 0, "inputs": [], "outputs": []}
+    new = {"tx_id": "new", "block_time_ms": app.LIVE_WINDOW_MS + 5_000, "inputs": [], "outputs": []}
+    state = app.update_live_window({}, [old], 10)
+    state = app.update_live_window(state, [new, old], None)
+    assert [tx["tx_id"] for tx in state["txs"]] == ["new"] and state["tip"] == 10
+
+
+def test_flow_layout_puts_each_role_in_its_column():
+    txs, f = app.load_fixture_transactions(), frames()
+    focus = app.select_focus_nodes(txs, f, sample=20)
+    layout = app.flow_layout(f, focus)
+    assert focus <= set(layout)
+    cell = max(f["T3"]["clusters"], key=lambda c: c["risk_score"])
+    x = lambda a: layout[a][0]
+    assert x(cell["source_address"]) < x(cell["ghost_addresses"][0]) < x(cell["collectors"][0])
+    assert layout == app.flow_layout(f, focus)  # positions fixes
+
+
+def test_wake_blocks_counts_ghosts_per_100ms_block():
+    tx = lambda t, a: {"block_time_ms": t, "inputs": [{"address": a, "amount_sompi": 1}], "outputs": []}
+    assert app.wake_blocks([tx(1000, "g1"), tx(1050, "g2"), tx(1300, "g3"), tx(9000, "g1")],
+                           ["g1", "g2", "g3"]) == [2, 0, 0, 1]
+
+
 if __name__ == "__main__":
     import pytest
 
@@ -257,7 +282,7 @@ if __name__ == "__main__":
 # --------------------------------------------------------------------------- #
 
 def _engine_or_fixtures():
-    txs, f, _ = app.load_engine_data(False)
+    txs, f, _ = app.load_engine_data()
     return txs, f
 
 
@@ -273,7 +298,9 @@ def test_discarded_patterns_list_decoys_but_never_the_cell():
 def test_dataset_banner_is_honest():
     txs, _ = _engine_or_fixtures()
     banner = app.dataset_banner(txs)
-    assert "injectée" in banner and "vérité terrain" in banner
+    assert "injecté" in banner and "vérité terrain" in banner
+    real_only = [t for t in txs if t.get("source") == "live"] or [{**txs[0], "source": "live"}]
+    assert "aucune cellule" in app.dataset_banner(real_only)
 
 
 def test_sar_export_carries_onchain_proof():

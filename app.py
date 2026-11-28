@@ -29,7 +29,7 @@ FIXTURES = ROOT / "fixtures"
 # Modules des autres branches : chargés s'ils existent, sinon fixtures.
 # --------------------------------------------------------------------------- #
 try:
-    from kaspa_ingestor import build_demo_dataset
+    from kaspa_ingestor import build_demo_dataset, fetch_recent_transactions
     from sleep_detector import analyze
 
     ENGINE_LIVE = True
@@ -82,6 +82,10 @@ CLUSTER_COLORS = {
 }
 NODE_SIZES = {"LEGIT": 9, "SUSPECT": 20, "DORMANT": 22, "CRITICAL_SLEEPER_CELL": 24, "TAINTED": 30}
 ETHEREUM_BLOCK_MS = 12_000
+NETWORK_LABELS = {
+    "mainnet": "Mainnet : réel + cellule simulée + leurres",
+    "testnet-10": "Testnet-10 : trafic réel uniquement",
+}
 BACKGROUND_SAMPLE = 45
 LAYOUT_SEED = 7
 
@@ -227,6 +231,85 @@ def compute_layout(nodes: set[str], edges: dict[tuple[str, str], dict],
     return positions
 
 
+FLOW_COLUMNS = ("Source", "Fantômes", "Collecteurs", "Sorties · saut 2", "Sorties · saut 3")
+FLOW_GAP_X = 420
+HEADER_PREFIX = "§"   # nœuds texte : titres de colonnes du graphe en flux
+
+
+def flow_layout(frames: dict[str, dict], focus: set[str],
+                edges: dict[tuple[str, str], dict] | None = None) -> dict[str, tuple[float, float]]:
+    """Graphe en flux, de gauche à droite : source -> fantômes -> collecteurs -> sorties.
+
+    Le cluster le plus risqué occupe une colonne par rôle ; les autres clusters (ex. un leurre
+    écarté) prennent une bande plus bas, le bruit de fond une grille encore en dessous.
+    Positions fixes pour tout le Time-Lapse. Les clés `§…` sont les titres de colonnes.
+    """
+    final = frames[CHECKPOINTS[-1]]
+    clusters = sorted(final["clusters"], key=lambda c: -c["risk_score"])
+    positions: dict[str, tuple[float, float]] = {}
+    x0 = -2 * FLOW_GAP_X
+
+    def column(addresses: list[str], col: int, y_center: float, spacing: float) -> None:
+        todo = [a for a in addresses if a in focus and a not in positions]
+        for k, address in enumerate(todo):
+            positions[address] = (x0 + col * FLOW_GAP_X, y_center + (k - (len(todo) - 1) / 2) * spacing)
+
+    bottom = 0.0
+    for rank, cluster in enumerate(clusters):
+        y_center = 0.0 if rank == 0 else bottom + 260 + 20 * len(cluster["ghost_addresses"])
+        spacing = 42 if rank == 0 else 30
+        column([cluster["source_address"]], 0, y_center, 0)
+        column(sorted(cluster["ghost_addresses"]), 1, y_center, spacing)
+        column(sorted(cluster["collectors"]), 2, y_center, 160)
+        exits = sorted(cluster["exit_taint"], key=lambda e: (e["hop"], e["address"]))
+        for hop in (2, 3):
+            column([e["address"] for e in exits if e["hop"] == hop], 1 + hop, y_center, 180)
+        if rank == 0:
+            top = y_center - (len(cluster["ghost_addresses"]) - 1) / 2 * spacing - 90
+            for col, title in enumerate(FLOW_COLUMNS):
+                positions[f"{HEADER_PREFIX}{title}"] = (x0 + col * FLOW_GAP_X, top)
+        bottom = max([y for a, (x, y) in positions.items() if not a.startswith(HEADER_PREFIX)], default=0.0)
+
+    # Relais : adresse vidée, entre deux maillons de la cellule. Elle n'a plus de solde contaminé,
+    # mais sans elle la chaîne collecteur -> sortie serait coupée à l'écran.
+    cell = {a for a in positions if not a.startswith(HEADER_PREFIX)}
+    for address in sorted(focus - positions.keys()) if edges else ():
+        before = [a for a, b in edges if b == address and a in cell]
+        after = [b for a, b in edges if a == address and b in cell]
+        if before and after:
+            col = min(round((positions[a][0] - x0) / FLOW_GAP_X) for a in before) + 1
+            positions[address] = (x0 + col * FLOW_GAP_X, sum(positions[b][1] for b in after) / len(after) + 90)
+
+    # Adresses contaminées hors des sorties listées, puis bruit de fond : grilles sous le flux.
+    hops = {a: info["hop"] for a, info in final["taint"].items()}
+    for hop in sorted({h for a, h in hops.items() if a in focus and a not in positions}):
+        column(sorted(a for a, h in hops.items() if h == hop), min(1 + max(hop, 1), len(FLOW_COLUMNS) - 1),
+               bottom + 200, 70)
+    rest = sorted(focus - positions.keys())
+    per_row = 18
+    for k, address in enumerate(rest):
+        row, col = divmod(k, per_row)
+        positions[address] = (x0 - 80 + col * (4 * FLOW_GAP_X + 160) / (per_row - 1), bottom + 420 + row * 70)
+    return positions
+
+
+def wake_blocks(txs: list[dict], ghosts: list[str]) -> list[int]:
+    """Nombre de fantômes réveillés dans chaque bloc Kaspa de 100 ms, depuis le premier réveil."""
+    remaining, times = set(ghosts), []
+    for tx in txs:
+        spenders = remaining & {i["address"] for i in tx["inputs"]}
+        if spenders:
+            times += [tx["block_time_ms"]] * len(spenders)
+            remaining -= spenders
+    if not times:
+        return []
+    first = min(times)
+    counts = [0] * ((max(times) - first) // BLOCK_INTERVAL_MS + 1)
+    for t_ms in times:
+        counts[(t_ms - first) // BLOCK_INTERVAL_MS] += 1
+    return counts
+
+
 def core_nodes(frames: dict[str, dict], focus: set[str], edges: dict[tuple[str, str], dict]) -> set[str]:
     """Adresses signalées à un instant quelconque : elles occupent le centre du graphe.
 
@@ -255,6 +338,8 @@ def node_label(frame: dict, address: str) -> str:
         return f"{state['taint_pct']:.1f} %"
     if any(c["source_address"] == address for c in frame["clusters"]):
         return "source"
+    if any(address in c["collectors"] for c in frame["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL"):
+        return "collecteur"
     return " "  # pyvis afficherait l'adresse complète si le libellé était vide
 
 
@@ -318,7 +403,7 @@ def fallback_explain(cluster: dict) -> str:
 def fallback_sar(cluster: dict) -> dict:
     return {
         "report_id": f"SAR-{cluster['cluster_id']}",
-        "network": "kaspa-mainnet",
+        "network": "kaspa-testnet-10" if cluster["source_address"].startswith("kaspatest:") else "kaspa-mainnet",
         "typology": "sleeper_cell_high_velocity_layering",
         "metrics": cluster,
         "disclaimer": "Aperçu généré par l'interface : le module copilote n'est pas chargé.",
@@ -375,6 +460,10 @@ div[data-testid="stSliderTickBarMax"] {display:none;}
 .st-key-sd_report h1, .st-key-sd_report h2 {font-size:1.1rem; padding:.2rem 0;}
 .st-key-sd_report h3 {font-size:.95rem; color:#b9bcc2; padding:.6rem 0 .2rem;}
 .st-key-sd_report p, .st-key-sd_report li {font-size:.9rem;}
+/* Les tableaux du rapport citent des adresses complètes : ils restent dans le panneau. */
+.st-key-sd_report table {display:block; max-width:100%; overflow-x:auto; font-size:.8rem;}
+.st-key-sd_report td, .st-key-sd_report th {padding:.3rem .45rem;}
+.st-key-sd_report code {white-space:normal; overflow-wrap:anywhere; font-size:.75rem;}
 .sd-head {display:flex; align-items:baseline; justify-content:space-between; gap:1rem; flex-wrap:wrap;
           border-bottom:1px solid #272a2f; padding-bottom:.7rem; margin-bottom:1rem;}
 .sd-title {font-size:1.35rem; font-weight:650; margin:0; letter-spacing:-.01em;}
@@ -437,27 +526,51 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
 
     net = Network(height="640px", width="100%", directed=True, bgcolor=BACKGROUND,
                   font_color="#e8e6e3", cdn_resources="in_line")
+    # Un collecteur vidé n'a plus de solde contaminé, donc plus de statut : il reste pourtant un
+    # maillon de la cellule et s'affiche comme tel.
+    collectors = {a for c in frame["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL" for a in c["collectors"]}
+
+    def base_status(address: str) -> str:
+        status = node_state(frame, address)["status"]
+        return "CRITICAL_SLEEPER_CELL" if status == "LEGIT" and address in collectors else status
+
+    # Relais : adresse déjà vidée, entre deux maillons signalés (ex. dépôt qui a tout renvoyé).
+    relays = {n for n in visible if base_status(n) == "LEGIT"
+              and any(b == n and a in visible and base_status(a) != "LEGIT" for a, b in edges)
+              and any(a == n and b in visible and base_status(b) != "LEGIT" for a, b in edges)}
+
+    def status_of(address: str) -> str:
+        return "TAINTED" if address in relays else base_status(address)
+
     for address in sorted(visible):
         state = node_state(frame, address)
-        status = state["status"]
+        status = status_of(address)
         x, y = layout.get(address, (0.0, 0.0))
         tooltip = f"{address}\nStatut : {STATUS_LABELS[status]}"
         if state.get("cluster_id"):
             tooltip += f"\nCluster : {state['cluster_id']}"
         if status == "TAINTED":
             tooltip += f"\nContamination : {state['taint_pct']:.2f} %"
-        net.add_node(address, label=node_label(frame, address), title=tooltip, x=x, y=y,
+        net.add_node(address, label="relais" if address in relays else node_label(frame, address),
+                     title=tooltip, x=x, y=y,
                      color=NODE_STATUSES[status], size=NODE_SIZES[status], shape="dot",
                      borderWidth=2 if status != "LEGIT" else 1,
                      font={"size": 26, "color": "#ffffff", "strokeWidth": 3, "strokeColor": BACKGROUND})
     for (a, b), e in edges.items():
         if a in visible and b in visible:
-            flagged = node_state(frame, a)["status"] != "LEGIT" and node_state(frame, b)["status"] != "LEGIT"
+            legit_a, legit_b = status_of(a) == "LEGIT", status_of(b) == "LEGIT"
+            if legit_a != legit_b:
+                continue  # arête cellule <-> bruit de fond : traverserait tout le graphe en flux
+            flagged = not legit_a
             net.add_edge(a, b, title=f"{kas(e['amount_sompi']):,.2f} KAS · {e['tx_count']} tx",
                          color="#b8463c" if flagged else "#2b2f36", width=2 if flagged else 1,
                          arrows="to")
     # set_options remplace TOUTES les options pyvis : la physique doit être coupée ici,
     # sinon les nœuds bougent d'une image à l'autre.
+    for key, (x, y) in layout.items():  # titres de colonnes du graphe en flux
+        if key.startswith(HEADER_PREFIX):
+            net.add_node(key, label=key[len(HEADER_PREFIX):], shape="text", x=x, y=y, title=" ",
+                         font={"size": 30, "color": "#9aa0a6", "face": "monospace"})
     net.set_options(GRAPH_OPTIONS)
     html = strip_external_assets(net.generate_html())
     if hasattr(st, "iframe"):
@@ -469,9 +582,13 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
 def dataset_banner(txs: list[dict]) -> str:
     """Bandeau d'honnêteté : ce qui est réel et ce qui est injecté pour la démo."""
     live = sum(1 for t in txs if t.get("source") == "live")
+    synthetic = len(txs) - live
+    if not synthetic:
+        return (f"Trafic réel uniquement ({format_int(live)} transactions) : aucune cellule ni aucun leurre "
+                "injecté. Le détecteur ne lit jamais la vérité terrain.")
     background = (f"{format_int(live)} transactions réelles du réseau" if live
                   else "un bruit de fond synthétique (mode hors-ligne)")
-    return (f"Démo : une cellule dormante est injectée (scénario déterministe) dans {background}. "
+    return (f"Démo : une cellule dormante et des leurres sont injectés (scénario déterministe) dans {background}. "
             "Le détecteur ne lit jamais la vérité terrain.")
 
 
@@ -656,6 +773,60 @@ def render_cluster_panel(st, frame: dict, txs: list[dict] | None = None, use_llm
                        mime="text/markdown", **full_width())
 
 
+# --------------------------------------------------------------------------- #
+# Temps réel : flux continu des blocs du testnet, analysé par le vrai moteur
+# --------------------------------------------------------------------------- #
+
+LIVE_REFRESH_S = 5
+LIVE_WINDOW_MS = 60_000     # ~600 blocs : l'analyse reste sous la seconde
+
+
+def update_live_window(state: dict, new_txs: list[dict], tip: int | None) -> dict:
+    """Ajoute les nouvelles transactions à la fenêtre glissante et oublie celles de plus d'une minute."""
+    merged = {tx["tx_id"]: tx for tx in state.get("txs", []) + new_txs}
+    newest = max((tx["block_time_ms"] for tx in merged.values()), default=0)
+    state["txs"] = sorted((tx for tx in merged.values() if tx["block_time_ms"] >= newest - LIVE_WINDOW_MS),
+                          key=lambda tx: (tx["block_time_ms"], tx["tx_id"]))
+    state["tip"] = tip if tip is not None else state.get("tip")
+    state["newest_ms"] = newest
+    return state
+
+
+def render_realtime() -> None:
+    import streamlit as st
+
+    state = st.session_state.setdefault("live", {"txs": [], "tip": None})
+    try:
+        new_txs, tip = fetch_recent_transactions("testnet-10", state["tip"])
+        state["error"] = None
+    except Exception as exc:  # noqa: BLE001 - API lente ou limitée : on garde la fenêtre et on réessaie
+        new_txs, tip, state["error"] = [], None, f"{type(exc).__name__}: {exc}"
+    update_live_window(state, new_txs, tip)
+    analysis = analyze(state["txs"]) if state["txs"] else None
+
+    st.markdown("#### Temps réel · testnet-10")
+    k1, k2, k3, k4, k5 = st.columns(5)
+    span_s = max(1.0, (state["txs"][-1]["block_time_ms"] - state["txs"][0]["block_time_ms"]) / 1000) if state["txs"] else 1.0
+    k1.metric("Pointe de la chaîne", format_int(state["tip"]) if state["tip"] else "—")
+    k2.metric("Dernier bloc lu", f"il y a {max(0.0, time.time() - state['newest_ms'] / 1000):.0f} s"
+              if state.get("newest_ms") else "—")
+    k3.metric("Transactions (1 min)", format_int(len(state["txs"])))
+    k4.metric("Débit", f"{len(state['txs']) / span_s:.0f} tx/s")
+    k5.metric("Analyse", f"{analysis['meta']['analysis_latency_ms']:.0f} ms" if analysis else "—")
+    clusters = analysis["clusters"] if analysis else []
+    if clusters:
+        st.warning(f"{len(clusters)} dispersion(s) suspecte(s) dans la dernière minute : "
+                   + " · ".join(f"{STATUS_LABELS.get(c['status'], c['status'])} ({c['ghost_count']} adresses, "
+                                f"source {short_address(c['source_address'])})" for c in clusters))
+    else:
+        st.caption("Aucune dispersion suspecte dans la dernière minute. Une cellule ne peut être confirmée "
+                   "qu'à son réveil : la fenêtre d'une minute montre la surveillance, pas encore la preuve.")
+    if state.get("error"):
+        st.caption(f"Lecture du testnet en échec ({state['error']}) : nouvel essai dans {LIVE_REFRESH_S} s.")
+    st.caption(f"Mis à jour à {time.strftime('%H:%M:%S')} · tous les blocs de chaîne lus, rafraîchi toutes les "
+               f"{LIVE_REFRESH_S} s.")
+
+
 def main() -> None:
     import streamlit as st
 
@@ -664,20 +835,28 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown("#### Réglages")
-        use_live = False
+        network, use_live = "mainnet", False
         if ENGINE_LIVE:
-            use_live = st.toggle("Bruit de fond live (api.kaspa.org)", value=False,
-                                 help="Désactivé par défaut : la démo ne dépend jamais du réseau.")
+            network = st.radio("Données", list(NETWORK_LABELS), format_func=NETWORK_LABELS.get,
+                               help="Mainnet : vrai trafic, cellule simulée et leurres (faux positifs à écarter). "
+                                    "Testnet-10 : vrai trafic uniquement, rien n'est inventé.")
+            use_live = st.toggle("Trafic live (API Kaspa)", value=False,
+                                 help="Désactivé par défaut : la démo rejoue un instantané réel et ne dépend jamais du réseau.")
+        source = f"{network}|{'live' if use_live else 'offline'}"
         sample = st.slider("Échantillon de bruit de fond", 0, 150, BACKGROUND_SAMPLE, step=5)
         speed = st.slider("Vitesse de lecture (s par image)", 0.5, 4.0, 1.6, step=0.1)
         use_llm = st.toggle("Synthèse par LLM", value=False,
                             help="Désactivé : rapport 100 % déterministe. Activé : le LLM reformule les mêmes "
                                  "chiffres, il ne calcule et ne décide rien.")
+        realtime = ENGINE_LIVE and st.toggle(
+            "Temps réel · testnet-10", value=False,
+            help=f"Relit tous les nouveaux blocs du testnet toutes les {LIVE_REFRESH_S} s et analyse "
+                 f"la dernière minute de trafic avec le vrai moteur. Nécessite Internet.")
 
-    txs, frames, data_error = load_data(use_live)
-    focus = cached_focus(use_live, sample)
-    layout = cached_layout(use_live, sample)
-    seen = cached_first_seen(use_live)
+    txs, frames, data_error = load_data(source)
+    focus = cached_focus(source, sample)
+    layout = cached_layout(source, sample)
+    seen = cached_first_seen(source)
     if data_error:
         st.sidebar.warning(f"Moteur réel indisponible ({data_error}) : démo sur les fixtures.")
 
@@ -685,6 +864,9 @@ def main() -> None:
         '<div class="sd-head"><div><div class="sd-title">SilentDAG</div>'
         '<div class="sd-sub">Cellules dormantes sur le BlockDAG Kaspa.</div></div></div>',
         unsafe_allow_html=True)
+    if realtime:
+        st.fragment(run_every=LIVE_REFRESH_S)(render_realtime)()
+        st.divider()
     st.caption(dataset_banner(txs))
 
     labels = [CHECKPOINT_LABELS[c] for c in CHECKPOINTS]
@@ -726,7 +908,21 @@ def main() -> None:
                          for s, color in NODE_STATUSES.items())
         st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
         visible = visible_nodes(focus, seen, meta["as_of_ms"])
-        render_graph(st, frame, cached_edges(use_live, meta["as_of_ms"]), visible, layout)
+        render_graph(st, frame, cached_edges(source, meta["as_of_ms"]), visible, layout)
+        critical = [c for c in frame["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL"]
+        if critical:
+            cell = max(critical, key=lambda c: c["risk_score"])
+            counts = wake_blocks(txs, cell["ghost_addresses"])
+            if counts:
+                import pandas as pd
+
+                st.markdown(f"**Réveil bloc par bloc** · {sum(counts)} fantômes sur {len(counts)} blocs Kaspa "
+                            f"de 100 ms ({len(counts) * BLOCK_INTERVAL_MS / 1000:.1f} s)")
+                st.bar_chart(pd.DataFrame({"fantômes réveillés": counts},
+                                          index=[f"+{k}" for k in range(len(counts))]),
+                             height=160, color=NODE_STATUSES["CRITICAL_SLEEPER_CELL"])
+                st.caption(f"Sur Ethereum (un bloc toutes les 12 s), ces {sum(counts)} réveils tomberaient dans "
+                           f"un seul bloc : l'écart-type de {cell['wake_sigma_ms']:.0f} ms ne serait pas mesurable.")
     with panel_col:
         # Le passé seulement : à T2 les fonds n'ont pas encore bougé, le Time-Lapse ne doit pas l'anticiper.
         past = [t for t in txs if t["block_time_ms"] <= meta["as_of_ms"]]
@@ -753,11 +949,15 @@ def _cache(message: str = "Analyse du BlockDAG…"):
     return st.cache_data(show_spinner=message)
 
 
-def load_engine_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str | None]:
-    """(transactions, images T0..T3, erreur). Toute défaillance du moteur réel -> fixtures."""
+def load_engine_data(source: str = "mainnet|offline") -> tuple[list[dict], dict[str, dict], str | None]:
+    """(transactions, images T0..T3, erreur) pour `source` = "<réseau>|live" ou "<réseau>|offline".
+
+    Toute défaillance du moteur réel -> fixtures.
+    """
     if ENGINE_LIVE:
         try:
-            txs = build_demo_dataset(use_live=use_live)
+            network, mode = source.split("|")
+            txs = build_demo_dataset(use_live=mode == "live", network=network)
             if not txs:
                 raise ValueError("aucune transaction")
             final = analyze(txs)
@@ -772,31 +972,30 @@ def load_engine_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str |
 
 
 @_cache()
-def load_data(use_live: bool) -> tuple[list[dict], dict[str, dict], str | None]:
-    return load_engine_data(use_live)
+def load_data(source: str) -> tuple[list[dict], dict[str, dict], str | None]:
+    return load_engine_data(source)
 
 
 @_cache()
-def cached_focus(use_live: bool, sample: int) -> set[str]:
-    txs, frames, _ = load_data(use_live)
+def cached_focus(source: str, sample: int) -> set[str]:
+    txs, frames, _ = load_data(source)
     return select_focus_nodes(txs, frames, sample=sample)
 
 
 @_cache()
-def cached_layout(use_live: bool, sample: int) -> dict[str, tuple[float, float]]:
-    txs, frames, _ = load_data(use_live)
-    focus, edges = cached_focus(use_live, sample), build_edges(txs)
-    return compute_layout(focus, edges, core_nodes(frames, focus, edges))
+def cached_layout(source: str, sample: int) -> dict[str, tuple[float, float]]:
+    txs, frames, _ = load_data(source)
+    return flow_layout(frames, cached_focus(source, sample), build_edges(txs))
 
 
 @_cache()
-def cached_first_seen(use_live: bool) -> dict[str, int]:
-    return first_seen(load_data(use_live)[0])
+def cached_first_seen(source: str) -> dict[str, int]:
+    return first_seen(load_data(source)[0])
 
 
 @_cache()
-def cached_edges(use_live: bool, as_of_ms: int) -> dict[tuple[str, str], dict]:
-    return build_edges(load_data(use_live)[0], as_of_ms)
+def cached_edges(source: str, as_of_ms: int) -> dict[tuple[str, str], dict]:
+    return build_edges(load_data(source)[0], as_of_ms)
 
 
 @_cache("Le copilote rédige le rapport…")
