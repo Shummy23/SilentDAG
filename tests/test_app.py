@@ -104,7 +104,7 @@ def test_engine_failure_falls_back_to_fixtures(monkeypatch):
 
     monkeypatch.setattr(app, "ENGINE_LIVE", True)
     monkeypatch.setattr(app, "build_demo_dataset", boom, raising=False)
-    txs, f, error = app.load_engine_data(False)
+    txs, f, error = app.load_engine_data("mainnet|offline")
     assert txs == app.load_fixture_transactions() and list(f) == list(app.CHECKPOINTS)
     assert "wifi coupé" in error
 
@@ -112,7 +112,7 @@ def test_engine_failure_falls_back_to_fixtures(monkeypatch):
 def test_engine_empty_dataset_falls_back_to_fixtures(monkeypatch):
     monkeypatch.setattr(app, "ENGINE_LIVE", True)
     monkeypatch.setattr(app, "build_demo_dataset", lambda **_: [], raising=False)
-    txs, _, error = app.load_engine_data(False)
+    txs, _, error = app.load_engine_data("mainnet|offline")
     assert txs and error
 
 
@@ -149,7 +149,7 @@ def test_copilot_failures_are_not_cached(monkeypatch):
 
     calls = {"n": 0}
 
-    def flaky(cluster):
+    def flaky(cluster, use_llm=None):
         calls["n"] += 1
         if calls["n"] == 1:
             raise TimeoutError("wifi coupé")
@@ -175,7 +175,7 @@ def test_integrated_engine_really_runs():
 
     if not app.ENGINE_LIVE:
         pytest.skip("modules ingestor / graph-engine absents (branche seule)")
-    _, _, error = app.load_engine_data(False)
+    _, _, error = app.load_engine_data("mainnet|offline")
     assert error is None, error
 
 
@@ -246,7 +246,96 @@ def test_play_button_runs_through_to_t3_without_error():
     assert at.session_state["playing"] is False
 
 
+def test_live_window_keeps_only_the_last_minute():
+    old = {"tx_id": "old", "block_time_ms": 0, "inputs": [], "outputs": []}
+    new = {"tx_id": "new", "block_time_ms": app.LIVE_WINDOW_MS + 5_000, "inputs": [], "outputs": []}
+    state = app.update_live_window({}, [old], 10)
+    state = app.update_live_window(state, [new, old], None)
+    assert [tx["tx_id"] for tx in state["txs"]] == ["new"] and state["tip"] == 10
+
+
+def test_flow_layout_puts_each_role_in_its_column():
+    txs, f = app.load_fixture_transactions(), frames()
+    focus = app.select_focus_nodes(txs, f, sample=20)
+    layout = app.flow_layout(f, focus)
+    assert focus <= set(layout)
+    cell = max(f["T3"]["clusters"], key=lambda c: c["risk_score"])
+    x = lambda a: layout[a][0]
+    assert x(cell["source_address"]) < x(cell["ghost_addresses"][0]) < x(cell["collectors"][0])
+    assert layout == app.flow_layout(f, focus)  # positions fixes
+
+
+def test_wake_blocks_counts_ghosts_per_100ms_block():
+    tx = lambda t, a: {"block_time_ms": t, "inputs": [{"address": a, "amount_sompi": 1}], "outputs": []}
+    assert app.wake_blocks([tx(1000, "g1"), tx(1050, "g2"), tx(1300, "g3"), tx(9000, "g1")],
+                           ["g1", "g2", "g3"]) == [2, 0, 0, 1]
+
+
+def test_network_layout_covers_every_node_without_overlapping_groups():
+    txs, f = app.load_fixture_transactions(), frames()
+    focus = app.select_focus_nodes(txs, f, sample=400)
+    edges = app.build_edges(txs)
+    layout = app.network_layout(focus, edges)
+    assert set(layout) == focus and layout == app.network_layout(focus, edges)  # complet et stable
+    assert len({(round(x), round(y)) for x, y in layout.values()}) > 0.95 * len(layout)  # pas d'empilement
+
+
 if __name__ == "__main__":
     import pytest
 
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# --------------------------------------------------------------------------- #
+# Issue #5 : alerte on-chain, faux positifs écartés, bandeau, rapport sans LLM
+# --------------------------------------------------------------------------- #
+
+def _engine_or_fixtures():
+    txs, f, _ = app.load_engine_data()
+    return txs, f
+
+
+def test_discarded_patterns_list_decoys_but_never_the_cell():
+    txs, f = _engine_or_fixtures()
+    t3 = f["T3"]
+    patterns = app.discarded_patterns(t3, txs)
+    assert patterns, "pool / paie / exchange doivent apparaître comme écartés"
+    critical = {c["source_address"] for c in t3["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL"}
+    assert not critical & {p["source"] for p in patterns}
+
+
+def test_dataset_banner_is_honest():
+    txs, _ = _engine_or_fixtures()
+    banner = app.dataset_banner(txs)
+    assert "injecté" in banner and "vérité terrain" in banner
+    real_only = [t for t in txs if t.get("source") == "live"] or [{**txs[0], "source": "live"}]
+    assert "aucune cellule" in app.dataset_banner(real_only)
+
+
+def test_sar_export_carries_onchain_proof():
+    import kaspa_alert
+
+    txs, f = _engine_or_fixtures()
+    cell = next(c for c in f["T3"]["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL")
+    sar = {"report_id": "SAR-x", "metrics": cell}
+    alert = kaspa_alert.publish_alert(sar, cell, mode="simulated")
+    race = kaspa_alert.race_timeline(cell, txs)
+    enriched, md = app.enrich_sar(sar, "# SAR-x\n", alert, race)
+    assert enriched["onchain_alert"]["tx_id"] == alert["tx_id"]
+    assert enriched["onchain_alert"]["sar_hash_sha256"] == kaspa_alert.sar_hash(sar)
+    assert "Preuve on-chain" in md and alert["tx_id"] in md
+    assert "onchain_alert" not in sar  # le SAR du copilote n'est pas modifié
+
+
+def test_app_shows_alert_and_discarded_panels_at_t2():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=90).run()
+    at.select_slider(key="frame_label").set_value(app.CHECKPOINT_LABELS["T2"]).run()
+    assert not at.exception
+    labels = [m.label for m in at.metric]
+    if app.ENGINE_LIVE or app.load_fixture_checkpoints()["T2"]["clusters"]:
+        assert "Alerte confirmée" in labels
+    expanders = [e.label for e in at.expander]
+    assert any(e.startswith("Faux positifs écartés") for e in expanders)
+    assert any("sans LLM" in e for e in expanders)

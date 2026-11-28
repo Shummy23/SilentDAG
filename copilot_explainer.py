@@ -45,7 +45,7 @@ SYSTEM_PROMPT = (
 )
 
 _log = logging.getLogger(__name__)
-_ADDRESS_RE = re.compile(r"kaspa:[a-z0-9]+")
+_ADDRESS_RE = re.compile(r"kaspa(?:test)?:[a-z0-9]+")
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
 
@@ -253,7 +253,7 @@ def build_sar(cluster: ClusterMetrics) -> dict[str, Any]:
         "report_id": f"SAR-{cluster['cluster_id']}",
         # ClusterMetrics ne porte pas l'instant d'analyse : None si l'appelant ne l'ajoute pas.
         "generated_from_as_of_ms": metrics.get("as_of_ms"),
-        "network": NETWORK,
+        "network": "kaspa-testnet-10" if cluster["source_address"].startswith("kaspatest:") else NETWORK,
         "typology": None if cluster["status"] == "CLEARED" else TYPOLOGY,
         "indicators": _indicators(cluster),
         "addresses": {
