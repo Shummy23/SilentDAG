@@ -372,6 +372,10 @@ div[data-testid="stSliderTickBarMax"] {display:none;}
 .st-key-sd_report h1, .st-key-sd_report h2 {font-size:1.1rem; padding:.2rem 0;}
 .st-key-sd_report h3 {font-size:.95rem; color:#b9bcc2; padding:.6rem 0 .2rem;}
 .st-key-sd_report p, .st-key-sd_report li {font-size:.9rem;}
+/* Les tableaux du rapport citent des adresses complètes : ils restent dans le panneau. */
+.st-key-sd_report table {display:block; max-width:100%; overflow-x:auto; font-size:.8rem;}
+.st-key-sd_report td, .st-key-sd_report th {padding:.3rem .45rem;}
+.st-key-sd_report code {white-space:normal; overflow-wrap:anywhere; font-size:.75rem;}
 .sd-head {display:flex; align-items:baseline; justify-content:space-between; gap:1rem; flex-wrap:wrap;
           border-bottom:1px solid #272a2f; padding-bottom:.7rem; margin-bottom:1rem;}
 .sd-title {font-size:1.35rem; font-weight:650; margin:0; letter-spacing:-.01em;}
