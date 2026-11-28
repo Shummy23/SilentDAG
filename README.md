@@ -102,12 +102,28 @@ streamlit run app.py
 - **Graphe** : voisinage des clusters au centre, échantillon de bruit de fond vert autour
   (taille réglable dans la barre latérale) ; % de contamination affiché sur les nœuds violets.
 - **Copilote** : explication du cluster sélectionné, tableau « où sont partis les fonds »,
-  export du SAR en JSON et Markdown.
+  export du SAR en JSON et Markdown. Rapport **déterministe par défaut** ; l'interrupteur
+  « Synthèse par LLM » fait reformuler les mêmes chiffres, le LLM ne calcule et ne décide rien.
+- **Alerte on-chain** (`kaspa_alert.py`) : dès le réveil synchronisé, une transaction Kaspa porte le
+  hash SHA-256 du SAR et une empreinte des adresses (jamais en clair). L'app affiche la course contre
+  la montre : alerte confirmée en ~1 s, premiers mouvements des fonds collectés ~58 s après le réveil.
+  Mode simulé par défaut (hors-ligne) ; transaction réelle sur testnet-10 si `KASPA_ALERT_PRIVATE_KEY`
+  est défini (bouton « Publier sur testnet-10 »). Le SAR exporté contient la preuve.
+- **Faux positifs écartés** : pool de minage, paie et retraits d'exchange vus par l'outil et
+  volontairement non signalés, avec la raison.
+- **Bandeau d'honnêteté** : la cellule est injectée pour la démo ; le détecteur ne lit jamais la vérité terrain.
 
 | T0 · Dispersion | T1 · Hibernation | T2 · Réveil synchronisé |
 |---|---|---|
 | ![T0](docs/screenshots/app-t0-dispersion.png) | ![T1](docs/screenshots/app-t1-hibernation.png) | ![T2](docs/screenshots/app-t2-reveil.png) |
 
-Script de démo (3 min) : lancer la lecture, s'arrêter sur T1 (24 fantômes orange, rien ne bouge),
-puis T2 (les 24 passent au rouge en 1,8 s = 18 blocs Kaspa), puis T3 (fonds contaminés en violet),
-et exporter le SAR.
+Script de démo (3 min), chiffres du mode réel (jeu hors-ligne, graine 42) : lancer la lecture,
+s'arrêter sur T1 (23 fantômes orange, rien ne bouge), puis T2 (les 23 passent au rouge en 1,5 s
+= 15 blocs Kaspa, σ = 382 ms, risque 87,5/100, alerte publiée 57 s avant que l'argent ne bouge),
+puis T3 (fonds contaminés en violet), ouvrir « Faux positifs écartés » et exporter le SAR.
+
+## Évaluation (`scripts/evaluate.py`)
+
+Sur 20 scénarios différents : 100 % des cellules détectées, 0 fausse alerte, aucun leurre signalé ;
+seuil σ à 400 ms → 45 % de détection, d'où le choix de 800 ms. Détails et limites :
+[`docs/evaluation.md`](docs/evaluation.md).

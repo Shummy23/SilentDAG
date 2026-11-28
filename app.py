@@ -9,6 +9,7 @@ présents après l'intégration. Aucun appel réseau au démarrage.
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import time
@@ -41,6 +42,8 @@ try:
     COPILOT_LIVE = True
 except ImportError:
     COPILOT_LIVE = False
+
+import kaspa_alert  # stdlib + contracts uniquement : toujours importable
 
 CHECKPOINTS = ("T0", "T1", "T2", "T3")
 CHECKPOINT_LABELS = {
@@ -463,6 +466,83 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
         components.html(html, height=660, scrolling=False)
 
 
+def dataset_banner(txs: list[dict]) -> str:
+    """Bandeau d'honnêteté : ce qui est réel et ce qui est injecté pour la démo."""
+    live = sum(1 for t in txs if t.get("source") == "live")
+    background = (f"{format_int(live)} transactions réelles du réseau" if live
+                  else "un bruit de fond synthétique (mode hors-ligne)")
+    return (f"Démo : une cellule dormante est injectée (scénario déterministe) dans {background}. "
+            "Le détecteur ne lit jamais la vérité terrain.")
+
+
+def _entropy_norm(amounts: list[int]) -> float:
+    import math
+
+    rounded = [round(a / 1_000_000) for a in amounts]  # arrondi à 0,01 KAS, comme le moteur
+    n = len(rounded)
+    if n < 2:
+        return 0.0
+    counts = {a: rounded.count(a) for a in set(rounded)}
+    entropy = -sum(c / n * math.log2(c / n) for c in counts.values())
+    return entropy / math.log2(n)
+
+
+def discarded_patterns(frame: dict, txs: list[dict], min_recipients: int = 10) -> list[dict]:
+    """Faux positifs écartés : groupes disculpés par le moteur + dispersions à montants égaux.
+
+    Un outil qui crie au loup sur chaque paie ou chaque pool de minage est inutilisable :
+    on montre ce que SilentDAG a vu et volontairement NON signalé.
+    """
+    as_of = frame["meta"]["as_of_ms"]
+    flagged = {c["source_address"] for c in frame["clusters"]}
+    found: list[dict] = []
+    for c in frame["clusters"]:
+        if c["status"] == "CLEARED":
+            found.append({"pattern": "Réveil étalé (ex. clients d'un exchange)", "source": c["source_address"],
+                          "recipients": c["ghost_count"], "count": 1,
+                          "reason": f"les {c['wake_count']} destinataires redépensent sans synchronisation "
+                                    f"(pas de réveil groupé) : disculpé, risque {c['risk_score']:.0f}/100"})
+    by_sender: dict[str, dict] = {}
+    for t in txs:
+        if t["block_time_ms"] > as_of or not t["inputs"]:
+            continue
+        sender = t["inputs"][0]["address"]
+        outs = [o for o in t["outputs"] if o["address"] not in {i["address"] for i in t["inputs"]}]
+        if sender in flagged or len({o["address"] for o in outs}) < min_recipients:
+            continue
+        if _entropy_norm([o["amount_sompi"] for o in outs]) > 0.3:
+            continue
+        entry = by_sender.setdefault(sender, {"source": sender, "recipients": len(outs), "count": 0})
+        entry["count"] += 1
+    for entry in by_sender.values():
+        regular = entry["count"] > 1
+        entry["pattern"] = "Versements réguliers (ex. pool de minage)" if regular else "Montants identiques (ex. paie)"
+        entry["reason"] = (f"{entry['recipients']} destinataires, montants égaux (entropie ≈ 0)"
+                           + (f", {entry['count']} versements" if regular else "") + " : pas une dispersion de blanchiment")
+        found.append(entry)
+    return found
+
+
+def enrich_sar(sar: dict, sar_md: str, alert: dict | None, race: dict | None) -> tuple[dict, str]:
+    """Ajoute au SAR exporté la preuve on-chain (sans toucher au module copilote)."""
+    if not alert:
+        return sar, sar_md
+    proof = {"mode": alert["mode"], "network": alert["network"], "tx_id": alert["tx_id"],
+             "sar_hash_sha256": alert["sar_hash"], "explorer_url": alert["explorer_url"],
+             "payload": alert["payload"]}
+    if race:
+        proof["race"] = {k: race[k] for k in ("alert_delay_ms", "exit_delay_ms", "margin_ms")}
+    enriched = {**sar, "onchain_alert": proof}
+    lines = ["", "## Preuve on-chain (Kaspa)", "",
+             f"- Réseau : {alert['network']} ({'simulé' if alert['mode'] == 'simulated' else 'transaction réelle'})",
+             f"- Transaction : `{alert['tx_id']}`",
+             f"- Empreinte SHA-256 du SAR (hors cette section) : `{alert['sar_hash']}`"]
+    if race and race["margin_ms"] is not None:
+        lines.append(f"- Alerte confirmée {race['alert_delay_ms'] / 1000:.0f} s après le réveil, "
+                     f"{race['margin_ms'] / 1000:.0f} s avant le premier mouvement des fonds collectés")
+    return enriched, sar_md.rstrip() + "\n" + "\n".join(lines) + "\n"
+
+
 def phase_strip(frames: dict[str, dict], current: str) -> str:
     """Frise des 4 phases : instant relatif à T0, phase courante soulignée de sa couleur."""
     origin = frames[CHECKPOINTS[0]]["meta"]["as_of_ms"]
@@ -479,7 +559,44 @@ def phase_strip(frames: dict[str, dict], current: str) -> str:
     return f'<div class="sd-phases">{"".join(cells)}</div>'
 
 
-def render_cluster_panel(st, frame: dict) -> None:
+def render_alert(st, cluster: dict, sar: dict, txs: list[dict]) -> tuple[dict | None, dict | None]:
+    """Alerte on-chain + course contre la montre, pour une cellule réveillée."""
+    race = kaspa_alert.race_timeline(cluster, txs)
+    if race is None:
+        return None, None
+    digest = kaspa_alert.sar_hash(sar)
+    alerts = st.session_state.setdefault("alerts", {})
+    alert = alerts.get(digest) or kaspa_alert.publish_alert(sar, cluster, mode="simulated")
+    st.markdown("##### Alerte on-chain Kaspa")
+    a1, a2, a3 = st.columns(3)
+    a1.metric("Alerte confirmée", f"+{race['alert_delay_ms'] / 1000:.0f} s")
+    a2.metric("Fonds déplacés", "—" if race["exit_delay_ms"] is None else f"+{race['exit_delay_ms'] / 1000:.0f} s")
+    a3.metric("Avance", "—" if race["margin_ms"] is None else f"{race['margin_ms'] / 1000:.0f} s")
+    where = ("simulée, hors-ligne" if alert["mode"] == "simulated"
+             else f"[voir sur l'explorateur]({alert['explorer_url']})" if alert["tx_id"] else "échec")
+    st.markdown(f'<div class="sd-sub">Transaction ({where}) : <span class="sd-mono">{alert["tx_id"] or alert["error"]}</span><br>'
+                f'Hash du SAR : <span class="sd-mono">{alert["sar_hash"][:32]}…</span> · '
+                f'réveil sur {race["wake_window_blocks_kaspa"]:.0f} blocs Kaspa '
+                f'(= {race["wake_window_blocks_ethereum"]:.2f} bloc Ethereum : σ non mesurable).</div>',
+                unsafe_allow_html=True)
+    if os.environ.get(kaspa_alert.PRIVATE_KEY_ENV) and alert["mode"] == "simulated":
+        if st.button("Publier sur testnet-10", key=f"publish-{digest[:12]}"):
+            alerts[digest] = kaspa_alert.publish_alert(sar, cluster, mode="testnet")
+            st.rerun()
+    return alert, race
+
+
+def render_discarded(st, frame: dict, txs: list[dict]) -> None:
+    patterns = discarded_patterns(frame, txs)
+    if not patterns:
+        return
+    with st.expander(f"Faux positifs écartés ({len(patterns)})"):
+        for p in patterns:
+            st.markdown(f"**{p['pattern']}** · <span class='sd-mono'>{short_address(p['source'])}</span><br>"
+                        f"<span class='sd-sub'>{p['reason']}</span>", unsafe_allow_html=True)
+
+
+def render_cluster_panel(st, frame: dict, txs: list[dict] | None = None, use_llm: bool = False) -> None:
     import pandas as pd
 
     clusters = sorted(frame["clusters"], key=lambda c: -c["risk_score"])
@@ -512,8 +629,11 @@ def render_cluster_panel(st, frame: dict) -> None:
     # Les échecs ne sont jamais mis en cache : dès que le réseau revient, le vrai rapport réapparaît.
     key = json.dumps(cluster, sort_keys=True)
     explanation, sar, sar_md, errors = copilot_outputs(
-        cluster, explain=lambda _c: cached_explain(key), sar_builder=lambda _c: cached_sar(key))
-    with st.expander("Rapport du copilote"), st.container(key="sd_report"):
+        cluster, explain=lambda _c: cached_explain(key, use_llm), sar_builder=lambda _c: cached_sar(key))
+    alert, race = render_alert(st, cluster, sar, txs or [])
+    sar, sar_md = enrich_sar(sar, sar_md, alert, race)
+    report_title = "Rapport du copilote" + ("" if use_llm else " (déterministe, sans LLM)")
+    with st.expander(report_title), st.container(key="sd_report"):
         st.markdown(explanation)
     if errors:
         st.caption(f"Copilote partiellement indisponible ({' · '.join(errors)}) : aperçu intégré à la place.")
@@ -549,6 +669,9 @@ def main() -> None:
                                  help="Désactivé par défaut : la démo ne dépend jamais du réseau.")
         sample = st.slider("Échantillon de bruit de fond", 0, 150, BACKGROUND_SAMPLE, step=5)
         speed = st.slider("Vitesse de lecture (s par image)", 0.5, 4.0, 1.6, step=0.1)
+        use_llm = st.toggle("Synthèse par LLM", value=False,
+                            help="Désactivé : rapport 100 % déterministe. Activé : le LLM reformule les mêmes "
+                                 "chiffres, il ne calcule et ne décide rien.")
 
     txs, frames, data_error = load_data(use_live)
     focus = cached_focus(use_live, sample)
@@ -561,6 +684,7 @@ def main() -> None:
         '<div class="sd-head"><div><div class="sd-title">SilentDAG</div>'
         '<div class="sd-sub">Cellules dormantes sur le BlockDAG Kaspa.</div></div></div>',
         unsafe_allow_html=True)
+    st.caption(dataset_banner(txs))
 
     labels = [CHECKPOINT_LABELS[c] for c in CHECKPOINTS]
     st.session_state.setdefault("frame_label", labels[0])
@@ -603,7 +727,8 @@ def main() -> None:
         visible = visible_nodes(focus, seen, meta["as_of_ms"])
         render_graph(st, frame, cached_edges(use_live, meta["as_of_ms"]), visible, layout)
     with panel_col:
-        render_cluster_panel(st, frame)
+        render_cluster_panel(st, frame, txs, use_llm)
+        render_discarded(st, frame, txs)
 
     if st.session_state.playing:
         time.sleep(speed)
@@ -672,8 +797,8 @@ def cached_edges(use_live: bool, as_of_ms: int) -> dict[tuple[str, str], dict]:
 
 
 @_cache("Le copilote rédige le rapport…")
-def cached_explain(cluster_json: str) -> str:
-    return explain_cluster(json.loads(cluster_json))  # une exception n'est pas mise en cache
+def cached_explain(cluster_json: str, use_llm: bool = False) -> str:
+    return explain_cluster(json.loads(cluster_json), use_llm=use_llm)  # une exception n'est pas mise en cache
 
 
 @_cache("Le copilote prépare le SAR…")
