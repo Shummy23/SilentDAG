@@ -271,6 +271,15 @@ def test_wake_blocks_counts_ghosts_per_100ms_block():
                            ["g1", "g2", "g3"]) == [2, 0, 0, 1]
 
 
+def test_network_layout_covers_every_node_without_overlapping_groups():
+    txs, f = app.load_fixture_transactions(), frames()
+    focus = app.select_focus_nodes(txs, f, sample=400)
+    edges = app.build_edges(txs)
+    layout = app.network_layout(focus, edges)
+    assert set(layout) == focus and layout == app.network_layout(focus, edges)  # complet et stable
+    assert len({(round(x), round(y)) for x, y in layout.values()}) > 0.95 * len(layout)  # pas d'empilement
+
+
 if __name__ == "__main__":
     import pytest
 

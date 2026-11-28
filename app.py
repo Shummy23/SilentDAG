@@ -72,8 +72,8 @@ CHECKPOINT_COLORS = {
     "T2": NODE_STATUSES["CRITICAL_SLEEPER_CELL"],
     "T3": NODE_STATUSES["TAINTED"],
 }
-BACKGROUND = "#0e0f11"     # même valeur que .streamlit/config.toml
-MUTED = "#8a8f98"
+BACKGROUND = "#f6f7f9"     # même valeur que .streamlit/config.toml
+MUTED = "#6b717b"
 CLUSTER_COLORS = {
     "FANOUT_DETECTED": NODE_STATUSES["SUSPECT"],
     "DORMANT": NODE_STATUSES["DORMANT"],
@@ -86,7 +86,11 @@ NETWORK_LABELS = {
     "mainnet": "Mainnet : réel + cellule simulée + leurres",
     "testnet-10": "Testnet-10 : trafic réel uniquement",
 }
-BACKGROUND_SAMPLE = 45
+BACKGROUND_SAMPLE = 400    # par défaut : toutes les adresses observées (quelques centaines)
+GRAPH_VIEWS = {
+    "network": "Réseau : la cellule au milieu du trafic",
+    "flow": "Flux : source → fantômes → sorties",
+}
 LAYOUT_SEED = 7
 
 
@@ -228,6 +232,45 @@ def compute_layout(nodes: set[str], edges: dict[tuple[str, str], dict],
         angle, radius = math.atan2(y, x), math.hypot(x, y)
         r = inner + 380 * radius
         positions[n] = (r * math.cos(angle), r * math.sin(angle))
+    return positions
+
+
+def network_layout(nodes: set[str], edges: dict[tuple[str, str], dict],
+                   large: frozenset[str] | set[str] = frozenset()) -> dict[str, tuple[float, float]]:
+    """Tout le trafic observé dans un seul graphe : la cellule n'est qu'un groupe parmi les autres.
+
+    Chaque groupe d'adresses reliées entre elles est disposé par forces (étoiles des dispersions,
+    chaînes de paiements), puis les groupes sont serrés les uns contre les autres, le plus gros au
+    centre. Avant la détection, rien ne distingue la cellule d'une paie ou d'un retrait d'exchange.
+    Positions fixes pour tout le Time-Lapse. Les groupes contenant une adresse de `large` (celles
+    qui seront signalées, dessinées plus gros) reçoivent plus de place pour rester lisibles.
+    """
+    import math
+
+    import networkx as nx
+
+    g = nx.Graph()
+    g.add_nodes_from(sorted(nodes))
+    g.add_edges_from((a, b) for a, b in sorted(edges) if a in nodes and b in nodes)
+    groups = sorted(nx.connected_components(g), key=lambda c: (-len(c), min(c)))
+    positions: dict[str, tuple[float, float]] = {}
+    placed: list[tuple[float, float, float]] = []  # (x, y, rayon) des groupes déjà posés
+    for group in groups:
+        radius = (150 if group & large else 55) * math.sqrt(len(group)) + 25
+        local = (nx.spring_layout(g.subgraph(sorted(group)), seed=LAYOUT_SEED, iterations=200)
+                 if len(group) > 1 else {next(iter(group)): (0.0, 0.0)})
+        # Premier emplacement libre en s'éloignant du centre en spirale (l'écran est plus large que haut).
+        step = 0
+        while True:
+            ring, slot = divmod(step, 24)
+            cx = 1.5 * ring * 45 * math.cos(2 * math.pi * slot / 24 + ring)
+            cy = ring * 45 * math.sin(2 * math.pi * slot / 24 + ring)
+            if all(math.hypot(cx - x, cy - y) >= radius + r + 30 for x, y, r in placed):
+                break
+            step += 1
+        placed.append((cx, cy, radius))
+        for node, (x, y) in local.items():
+            positions[node] = (cx + float(x) * radius, cy + float(y) * radius)
     return positions
 
 
@@ -458,32 +501,32 @@ div[data-testid="stSliderThumbValue"], div[data-testid="stSliderTickBarMin"],
 div[data-testid="stSliderTickBarMax"] {display:none;}
 /* Rapport du copilote : titres à l'échelle d'un panneau latéral. */
 .st-key-sd_report h1, .st-key-sd_report h2 {font-size:1.1rem; padding:.2rem 0;}
-.st-key-sd_report h3 {font-size:.95rem; color:#b9bcc2; padding:.6rem 0 .2rem;}
+.st-key-sd_report h3 {font-size:.95rem; color:#4a4f57; padding:.6rem 0 .2rem;}
 .st-key-sd_report p, .st-key-sd_report li {font-size:.9rem;}
 /* Les tableaux du rapport citent des adresses complètes : ils restent dans le panneau. */
 .st-key-sd_report table {display:block; max-width:100%; overflow-x:auto; font-size:.8rem;}
 .st-key-sd_report td, .st-key-sd_report th {padding:.3rem .45rem;}
 .st-key-sd_report code {white-space:normal; overflow-wrap:anywhere; font-size:.75rem;}
 .sd-head {display:flex; align-items:baseline; justify-content:space-between; gap:1rem; flex-wrap:wrap;
-          border-bottom:1px solid #272a2f; padding-bottom:.7rem; margin-bottom:1rem;}
+          border-bottom:1px solid #d5d9df; padding-bottom:.7rem; margin-bottom:1rem;}
 .sd-title {font-size:1.35rem; font-weight:650; margin:0; letter-spacing:-.01em;}
-.sd-sub {color:#8a8f98; font-size:.9rem;}
+.sd-sub {color:#6b717b; font-size:.9rem;}
 .sd-phases {display:grid; grid-template-columns:repeat(4, 1fr); gap:0; margin:.2rem 0 .4rem;}
-.sd-phase {padding:.55rem .7rem .5rem; border-top:3px solid #272a2f; color:#8a8f98; font-size:.82rem;}
-.sd-phase b {display:block; color:#b9bcc2; font-weight:600; font-size:.9rem;}
-.sd-phase.on {color:#c9ccd1;}
-.sd-phase.on b {color:#f2f0ed;}
-.sd-phase.past b {color:#d4d2ce;}
+.sd-phase {padding:.55rem .7rem .5rem; border-top:3px solid #d5d9df; color:#6b717b; font-size:.82rem;}
+.sd-phase b {display:block; color:#4a4f57; font-weight:600; font-size:.9rem;}
+.sd-phase.on {color:#2a2d33;}
+.sd-phase.on b {color:#15171a;}
+.sd-phase.past b {color:#33373d;}
 .sd-verdict {display:flex; justify-content:space-between; align-items:baseline; font-size:1.15rem; font-weight:600;}
-.sd-verdict .sd-mono {font-size:.8rem; color:#8a8f98; font-weight:400;}
-.sd-legend {display:flex; flex-wrap:wrap; gap:.4rem 1.1rem; font-size:.82rem; color:#b9bcc2; margin:.1rem 0 .5rem;}
+.sd-verdict .sd-mono {font-size:.8rem; color:#6b717b; font-weight:400;}
+.sd-legend {display:flex; flex-wrap:wrap; gap:.4rem 1.1rem; font-size:.82rem; color:#4a4f57; margin:.1rem 0 .5rem;}
 .sd-risk {margin:.6rem 0 .9rem;}
-.sd-risk-top {display:flex; justify-content:space-between; font-size:.82rem; color:#8a8f98; margin-bottom:.3rem;}
-.sd-risk-top .sd-num {color:#f2f0ed; font-size:1.05rem; font-weight:600;}
-.sd-bar {height:6px; background:#22252a; border-radius:3px; overflow:hidden;}
+.sd-risk-top {display:flex; justify-content:space-between; font-size:.82rem; color:#6b717b; margin-bottom:.3rem;}
+.sd-risk-top .sd-num {color:#15171a; font-size:1.05rem; font-weight:600;}
+.sd-bar {height:6px; background:#e2e5ea; border-radius:3px; overflow:hidden;}
 .sd-bar > div {height:100%;}
-div[data-testid="stMetric"] {border-top:1px solid #272a2f; padding:.55rem 0 .2rem;}
-div[data-testid="stMetricValue"] {color:#f2f0ed; font-size:1.6rem; font-weight:600;}
+div[data-testid="stMetric"] {border-top:1px solid #d5d9df; padding:.55rem 0 .2rem;}
+div[data-testid="stMetricValue"] {color:#15171a; font-size:1.6rem; font-weight:600;}
 </style>
 """
 
@@ -525,10 +568,11 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
     import streamlit.components.v1 as components
 
     net = Network(height="640px", width="100%", directed=True, bgcolor=BACKGROUND,
-                  font_color="#e8e6e3", cdn_resources="in_line")
+                  font_color="#15171a", cdn_resources="in_line")
     # Un collecteur vidé n'a plus de solde contaminé, donc plus de statut : il reste pourtant un
     # maillon de la cellule et s'affiche comme tel.
     collectors = {a for c in frame["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL" for a in c["collectors"]}
+    flow_view = any(key.startswith(HEADER_PREFIX) for key in layout)
 
     def base_status(address: str) -> str:
         status = node_state(frame, address)["status"]
@@ -555,22 +599,22 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
                      title=tooltip, x=x, y=y,
                      color=NODE_STATUSES[status], size=NODE_SIZES[status], shape="dot",
                      borderWidth=2 if status != "LEGIT" else 1,
-                     font={"size": 26, "color": "#ffffff", "strokeWidth": 3, "strokeColor": BACKGROUND})
+                     font={"size": 26, "color": "#15171a", "strokeWidth": 4, "strokeColor": BACKGROUND})
     for (a, b), e in edges.items():
         if a in visible and b in visible:
             legit_a, legit_b = status_of(a) == "LEGIT", status_of(b) == "LEGIT"
-            if legit_a != legit_b:
+            if flow_view and legit_a != legit_b:
                 continue  # arête cellule <-> bruit de fond : traverserait tout le graphe en flux
             flagged = not legit_a
             net.add_edge(a, b, title=f"{kas(e['amount_sompi']):,.2f} KAS · {e['tx_count']} tx",
-                         color="#b8463c" if flagged else "#2b2f36", width=2 if flagged else 1,
+                         color="#b8463c" if flagged else "#aeb4bd", width=2 if flagged else 1,
                          arrows="to")
     # set_options remplace TOUTES les options pyvis : la physique doit être coupée ici,
     # sinon les nœuds bougent d'une image à l'autre.
     for key, (x, y) in layout.items():  # titres de colonnes du graphe en flux
         if key.startswith(HEADER_PREFIX):
             net.add_node(key, label=key[len(HEADER_PREFIX):], shape="text", x=x, y=y, title=" ",
-                         font={"size": 30, "color": "#9aa0a6", "face": "monospace"})
+                         font={"size": 30, "color": "#5f6670", "face": "monospace"})
     net.set_options(GRAPH_OPTIONS)
     html = strip_external_assets(net.generate_html())
     if hasattr(st, "iframe"):
@@ -671,7 +715,7 @@ def phase_strip(frames: dict[str, dict], current: str) -> str:
         offset = frames[name]["meta"]["as_of_ms"] - origin
         when = "début" if k == 0 else f"+{format_duration(offset)}"
         state = "on" if k == position else ("past" if k < position else "")
-        border = CHECKPOINT_COLORS[name] if k <= position else "#272a2f"
+        border = CHECKPOINT_COLORS[name] if k <= position else "#d5d9df"
         cells.append(f'<div class="sd-phase {state}" style="border-top-color:{border}">'
                      f'<b>{name} · {title}</b><span class="sd-mono">{when}</span></div>')
     return f'<div class="sd-phases">{"".join(cells)}</div>'
@@ -843,7 +887,8 @@ def main() -> None:
             use_live = st.toggle("Trafic live (API Kaspa)", value=False,
                                  help="Désactivé par défaut : la démo rejoue un instantané réel et ne dépend jamais du réseau.")
         source = f"{network}|{'live' if use_live else 'offline'}"
-        sample = st.slider("Échantillon de bruit de fond", 0, 150, BACKGROUND_SAMPLE, step=5)
+        view = st.radio("Graphe", list(GRAPH_VIEWS), format_func=GRAPH_VIEWS.get)
+        sample = st.slider("Adresses de trafic affichées", 0, 400, BACKGROUND_SAMPLE, step=20)
         speed = st.slider("Vitesse de lecture (s par image)", 0.5, 4.0, 1.6, step=0.1)
         use_llm = st.toggle("Synthèse par LLM", value=False,
                             help="Désactivé : rapport 100 % déterministe. Activé : le LLM reformule les mêmes "
@@ -855,7 +900,7 @@ def main() -> None:
 
     txs, frames, data_error = load_data(source)
     focus = cached_focus(source, sample)
-    layout = cached_layout(source, sample)
+    layout = cached_layout(source, sample, view)
     seen = cached_first_seen(source)
     if data_error:
         st.sidebar.warning(f"Moteur réel indisponible ({data_error}) : démo sur les fixtures.")
@@ -983,9 +1028,12 @@ def cached_focus(source: str, sample: int) -> set[str]:
 
 
 @_cache()
-def cached_layout(source: str, sample: int) -> dict[str, tuple[float, float]]:
+def cached_layout(source: str, sample: int, view: str = "network") -> dict[str, tuple[float, float]]:
     txs, frames, _ = load_data(source)
-    return flow_layout(frames, cached_focus(source, sample), build_edges(txs))
+    focus, edges = cached_focus(source, sample), build_edges(txs)
+    if view == "flow":
+        return flow_layout(frames, focus, edges)
+    return network_layout(focus, edges, core_nodes(frames, focus, edges))
 
 
 @_cache()
