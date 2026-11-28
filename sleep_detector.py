@@ -28,12 +28,15 @@ from taint_engine import propagate_taint
 # --- Signature de sommeil (seuils du brief) -------------------------------- #
 FANOUT_MIN_RECIPIENTS = 15
 FANOUT_MAX_DURATION_MS = 2_000
+FANOUT_MAX_GAP_MS = 1_000       # une pause de 10 blocs sépare deux séries de paiements
 MIN_ENTROPY_NORM = 0.8          # montants presque tous distincts (pool / paie ≈ 0)
 MIN_AMOUNT_CV = 0.05            # dispersion minimale (les fantômes de la démo sont vers 0,12)
 DORMANCY_MIN_MS = 30 * 60_000
 WAKE_SIGMA_MAX_MS = 800
 WAKE_WINDOW_MAX_MS = 3_000
 WAKE_QUORUM = 0.8               # part des fantômes qui doit se réveiller dans la même rafale
+SPREAD_TOLERANCE = 0.1          # dépenses isolées tolérées avant de disculper (au moins 1) :
+                                # une ou deux micro-dépenses ne blanchissent pas une cellule
 AMOUNT_ROUNDING_SOMPI = SOMPI_PER_KAS // 100   # arrondi à 0,01 KAS avant l'entropie
 
 # --- Poids du score de risque (somme = 100) -------------------------------- #
@@ -52,6 +55,8 @@ CLEARED_RISK_CAP = 15.0   # un réveil étalé disculpe le cluster, quels que so
 ISOLATION_FOREST_SEED = 42
 ISOLATION_TREES = 100           # défaut de scikit-learn : stable et ~100 ms par analyse
 ISOLATION_MIN_SAMPLES = 8       # en dessous, le score n'a pas de sens : il vaut None
+NEUTRAL_ISOLATION = 0.5         # avis compté dans la note quand le score vaut None
+                                # (0,5 = ni normal ni anormal dans l'échelle du papier)
 POPULATION_MIN_RECIPIENTS = 5   # population de référence : toutes les distributions
                                 # (pools, paies, exchanges), pas seulement les suspectes
 
@@ -103,15 +108,15 @@ def analyze(txs: list[Transaction], as_of_ms: int | None = None) -> Analysis:
         fanout.update(_cluster_status(fanout, spends, as_of_ms))
     _isolation_scores(distributions)
 
-    clusters: list[ClusterMetrics] = []
-    for fanout in (f for f in distributions if _is_sleeper_candidate(f)):
-        cluster = _to_cluster(fanout, len(clusters) + 1)
-        if cluster["status"] == "CRITICAL_SLEEPER_CELL":
-            cluster["exit_taint"] = _exit_taint(propagate_taint(past, cluster["ghost_addresses"], as_of_ms))
-        clusters.append(cluster)
+    clusters = [_to_cluster(f, n) for n, f in enumerate((f for f in distributions if _is_sleeper_candidate(f)), 1)]
 
-    critical_ghosts = [g for c in clusters if c["status"] == "CRITICAL_SLEEPER_CELL" for g in c["ghost_addresses"]]
-    taint = propagate_taint(past, critical_ghosts, as_of_ms) if critical_ghosts else {}
+    # Une seule propagation pour toutes les cellules : un collecteur commun affiche le même
+    # pourcentage partout. Chaque cellule ne liste que les sorties atteintes par ses fonds.
+    critical = [c for c in clusters if c["status"] == "CRITICAL_SLEEPER_CELL"]
+    taint = propagate_taint(past, [g for c in critical for g in c["ghost_addresses"]], as_of_ms) if critical else {}
+    for cluster in critical:
+        reached = propagate_taint(past, cluster["ghost_addresses"], as_of_ms) if len(critical) > 1 else taint
+        cluster["exit_taint"] = _exit_taint({a: taint[a] for a in reached if a in taint})
     daa_scores = [tx["daa_score"] for tx in past]
     return {
         "meta": {
@@ -133,30 +138,73 @@ def analyze(txs: list[Transaction], as_of_ms: int | None = None) -> Analysis:
 # --------------------------------------------------------------------------- #
 
 def _find_fanouts(txs: list[Transaction], min_recipients: int) -> list[dict]:
-    """Rafales de paiements d'une même source : >= `min_recipients` destinataires en < 2 s.
+    """Rafales de paiements d'un même payeur : >= `min_recipients` destinataires en < 2 s.
 
-    La source d'une transaction est l'adresse qui apporte le plus en entrée. Une rafale
-    commence à la première transaction de la source et englobe les suivantes tant
-    qu'elles tombent moins de 2 s après le début.
+    1. Payeur : l'adresse qui apporte le plus en entrée. Si elle vient de recevoir une
+       sortie d'un payeur connu (< 2 s), c'est sa monnaie : elle reste le même payeur.
+       Une dispersion qui enchaîne les adresses de monnaie reste donc une seule rafale.
+    2. Les paiements d'un payeur sont coupés à chaque pause d'au moins 1 s : un paiement
+       banal isolé juste avant ou après la dispersion n'en fait pas partie.
+    3. Dans chaque série, on retient les fenêtres de 2 s les plus denses (fenêtre glissante).
     """
-    by_sender: dict[str, list[Transaction]] = defaultdict(list)
+    by_payer: dict[str, list[Transaction]] = defaultdict(list)
+    payer_of_change: dict[str, tuple[str, int]] = {}  # adresse -> (payeur, instant de réception)
     for tx in txs:
-        if tx["inputs"]:
-            by_sender[_main_sender(tx)].append(tx)
+        if not tx["inputs"]:
+            continue
+        payer = _main_sender(tx)
+        for spent in tx["inputs"]:
+            origin = payer_of_change.get(spent["address"])
+            if origin and tx["block_time_ms"] - origin[1] < FANOUT_MAX_DURATION_MS:
+                payer = origin[0]
+                break
+        by_payer[payer].append(tx)
+        for out in tx["outputs"]:
+            payer_of_change[out["address"]] = (payer, tx["block_time_ms"])
 
     fanouts = []
-    for sender, sent in by_sender.items():
-        burst: list[Transaction] = []
-        for tx in sent + [None]:
-            if tx is not None and burst and tx["block_time_ms"] - burst[0]["block_time_ms"] < FANOUT_MAX_DURATION_MS:
-                burst.append(tx)
-                continue
-            if burst:
-                fanout = _summarize_burst(sender, burst)
-                if len(fanout["ghosts"]) >= min_recipients:
-                    fanouts.append(fanout)
-            burst = [tx] if tx is not None else []
+    for payer, sent in by_payer.items():
+        for series in _split_on_pauses(sent):
+            for burst in _densest_windows(series, min_recipients):
+                fanouts.append(_summarize_burst(burst))
     return sorted(fanouts, key=lambda f: (f["start_ms"], f["source"]))
+
+
+def _split_on_pauses(sent: list[Transaction]) -> list[list[Transaction]]:
+    series = [[sent[0]]]
+    for tx in sent[1:]:
+        if tx["block_time_ms"] - series[-1][-1]["block_time_ms"] >= FANOUT_MAX_GAP_MS:
+            series.append([])
+        series[-1].append(tx)
+    return series
+
+
+def _densest_windows(series: list[Transaction], min_recipients: int) -> list[list[Transaction]]:
+    """Fenêtres de moins de 2 s qui touchent le plus de destinataires, sans chevauchement."""
+    best: tuple[int, int, int] | None = None  # (destinataires, début, fin exclue)
+    for start in range(len(series)):
+        end = start
+        while end < len(series) and series[end]["block_time_ms"] - series[start]["block_time_ms"] < FANOUT_MAX_DURATION_MS:
+            end += 1
+        count = len(_recipients(series[start:end]))
+        if best is None or count > best[0]:
+            best = (count, start, end)
+    if best is None or best[0] < min_recipients:
+        return []
+    _, start, end = best
+    return (_densest_windows(series[:start], min_recipients) + [series[start:end]]
+            + _densest_windows(series[end:], min_recipients))
+
+
+def _recipients(burst: list[Transaction]) -> dict[str, int]:
+    """Montant reçu par destinataire, hors monnaie (toute adresse qui paie dans la rafale)."""
+    payers = {spent["address"] for tx in burst for spent in tx["inputs"]}
+    received: dict[str, int] = {}
+    for tx in burst:
+        for out in tx["outputs"]:
+            if out["address"] not in payers:
+                received[out["address"]] = received.get(out["address"], 0) + out["amount_sompi"]
+    return received
 
 
 def _main_sender(tx: Transaction) -> str:
@@ -166,20 +214,17 @@ def _main_sender(tx: Transaction) -> str:
     return min(contributed, key=lambda a: (-contributed[a], a))
 
 
-def _summarize_burst(sender: str, burst: list[Transaction]) -> dict:
-    received: dict[str, int] = {}
+def _summarize_burst(burst: list[Transaction]) -> dict:
+    received = _recipients(burst)
     funded_at: dict[str, int] = {}
     for tx in burst:
-        own = {spent["address"] for spent in tx["inputs"]}
         for out in tx["outputs"]:
-            if out["address"] in own:  # rendu de monnaie
-                continue
-            received[out["address"]] = received.get(out["address"], 0) + out["amount_sompi"]
-            funded_at.setdefault(out["address"], tx["block_time_ms"])
+            if out["address"] in received:
+                funded_at.setdefault(out["address"], tx["block_time_ms"])
     ghosts = sorted(received)
     entropy, cv = _amount_stats([received[g] for g in ghosts])
     return {
-        "source": sender,
+        "source": _main_sender(burst[0]),
         "ghosts": ghosts,
         "amounts": [received[g] for g in ghosts],
         "funded_at": funded_at,
@@ -225,10 +270,13 @@ def _spends_index(txs: list[Transaction]) -> dict[str, list[Transaction]]:
 def _cluster_status(fanout: dict, spends: dict[str, list[Transaction]], as_of_ms: int) -> dict:
     """Statut du cluster, instants de réveil, σ, fenêtre, hibernation et collecteurs.
 
-    Le réveil d'un fantôme est sa première dépense après son financement. On isole la
-    rafale qui suit le premier réveil (fenêtre de 3 s) : si elle réunit assez de fantômes
-    avec un σ serré après une vraie hibernation, c'est une cellule dormante. Un retardataire
-    isolé ne disculpe donc pas une cellule, et un réveil étalé la disculpe.
+    Le réveil d'un fantôme est sa première dépense après son financement. On cherche la
+    fenêtre de 3 s qui réunit le plus de réveils (et non celle qui suit le tout premier) :
+    si elle contient assez de fantômes avec un σ serré, après une vraie hibernation, c'est
+    une cellule dormante. Une micro-dépense isolée ne masque donc pas un réveil groupé.
+
+    Le cluster n'est disculpé que si les dépenses isolées dépassent la tolérance : c'est
+    alors un comportement de clients (exchange), pas de bots coordonnés.
     """
     wakes: dict[str, Transaction] = {}
     for ghost in fanout["ghosts"]:
@@ -236,23 +284,24 @@ def _cluster_status(fanout: dict, spends: dict[str, list[Transaction]], as_of_ms
         if wake is not None:
             wakes[ghost] = wake
     wake_times = sorted(tx["block_time_ms"] for tx in wakes.values())
-    first_wake = wake_times[0] if wake_times else None
-    hibernation = (first_wake if first_wake is not None else as_of_ms) - fanout["end_ms"]
-
-    burst = [t for t in wake_times if t - first_wake < WAKE_WINDOW_MAX_MS] if wake_times else []
+    burst = _densest_wake_burst(wake_times)
     sigma = statistics.pstdev(burst) if len(burst) >= 2 else None
     synchronized = (sigma is not None and sigma < WAKE_SIGMA_MAX_MS
                     and len(burst) >= WAKE_QUORUM * len(fanout["ghosts"]))
-    waking = first_wake is not None and as_of_ms - first_wake < WAKE_WINDOW_MAX_MS
+    in_progress = sum(as_of_ms - t < WAKE_WINDOW_MAX_MS for t in wake_times)  # rafale peut-être en cours
+    isolated = len(wake_times) - in_progress
+    tolerated = max(1, int(SPREAD_TOLERANCE * len(fanout["ghosts"])))
 
-    if synchronized and hibernation >= DORMANCY_MIN_MS:
-        status = "CRITICAL_SLEEPER_CELL"
-    elif first_wake is not None and not waking and not synchronized:
-        status = "CLEARED"
-    elif hibernation >= DORMANCY_MIN_MS:
-        status = "DORMANT"  # y compris pendant les 3 s d'un réveil en cours
+    if synchronized and burst[0] - fanout["end_ms"] >= DORMANCY_MIN_MS:
+        status, hibernation = "CRITICAL_SLEEPER_CELL", burst[0] - fanout["end_ms"]
+    elif synchronized:
+        status, hibernation = "FANOUT_DETECTED", burst[0] - fanout["end_ms"]  # réveil groupé, mais sans sommeil
+    elif isolated > tolerated:
+        status, hibernation = "CLEARED", wake_times[0] - fanout["end_ms"]
     else:
-        status = "FANOUT_DETECTED"
+        hibernation = as_of_ms - fanout["end_ms"]  # la grande majorité dort encore
+        status = "DORMANT" if hibernation >= DORMANCY_MIN_MS else "FANOUT_DETECTED"
+    hibernation = max(0, hibernation)  # un fantôme peut dépenser avant la fin de la dispersion
 
     critical = status == "CRITICAL_SLEEPER_CELL"
     return {
@@ -264,6 +313,19 @@ def _cluster_status(fanout: dict, spends: dict[str, list[Transaction]], as_of_ms
         "wake_window_ms": burst[-1] - burst[0] if critical else None,
         "sync": len(burst) / len(fanout["ghosts"]) * (1 - 0.5 * sigma / WAKE_SIGMA_MAX_MS) if critical else 0.0,
     }
+
+
+def _densest_wake_burst(wake_times: list[int]) -> list[int]:
+    """Les instants de réveil de la fenêtre de 3 s la plus peuplée (la plus ancienne à égalité)."""
+    best: list[int] = []
+    end = 0
+    for start in range(len(wake_times)):
+        end = max(end, start)
+        while end < len(wake_times) and wake_times[end] - wake_times[start] < WAKE_WINDOW_MAX_MS:
+            end += 1
+        if end - start > len(best):
+            best = wake_times[start:end]
+    return best
 
 
 def _collectors(fanout: dict, wake_txs) -> list[str]:
@@ -318,17 +380,15 @@ def _isolation_scores(distributions: list[dict]) -> None:
 def _risk_score(fanout: dict) -> float:
     """Somme pondérée des signaux (voir les poids en tête de fichier), sur 100.
 
-    Sans score IsolationForest (trop peu de distributions observées), les règles sont
-    ramenées sur 100 pour que l'échelle reste la même.
+    Sans score IsolationForest (trop peu de distributions observées), on compte un avis
+    neutre : la formule ne change jamais, et la note ne saute pas quand la forêt s'active.
     """
     cleared = fanout["status"] == "CLEARED"
-    rules = (WEIGHT_FANOUT * fanout["entropy"]
-             + WEIGHT_DORMANCY * (0.0 if cleared else min(1.0, max(0, fanout["hibernation_ms"]) / DORMANCY_MIN_MS))
-             + WEIGHT_SYNC * fanout["sync"])
-    if fanout["isolation"] is None:
-        score = rules * 100 / (100 - WEIGHT_ISOLATION)
-    else:
-        score = rules + WEIGHT_ISOLATION * fanout["isolation"]
+    isolation = NEUTRAL_ISOLATION if fanout["isolation"] is None else fanout["isolation"]
+    score = (WEIGHT_FANOUT * fanout["entropy"]
+             + WEIGHT_DORMANCY * (0.0 if cleared else min(1.0, fanout["hibernation_ms"] / DORMANCY_MIN_MS))
+             + WEIGHT_SYNC * fanout["sync"]
+             + WEIGHT_ISOLATION * isolation)
     if cleared:
         score = min(score, CLEARED_RISK_CAP)
     return round(min(100.0, max(0.0, score)), 1)

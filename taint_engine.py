@@ -4,10 +4,13 @@ Pour chaque transaction : ratio = sompi contaminés en entrée / total des entr�
 et chaque sortie hérite de ce ratio. Les fonds contaminés se diluent donc au prorata
 dès qu'ils sont mélangés à des fonds propres dans une même transaction.
 
-    - Toute dépense d'une adresse source est contaminée à 100 % (saut 0).
+    - Une adresse source (saut 0) est contaminée à 100 % de ce qu'elle REÇOIT dans la
+      fenêtre observée. Ce qu'elle dépensait avant d'être financée reste propre.
     - Une adresse dont on ne connaît pas l'historique (dépense antérieure à la
       fenêtre observée) est supposée propre : c'est l'hypothèse la plus prudente.
     - Le traçage s'arrête après `max_hops` sauts : au-delà, le signal devient du bruit.
+      Le saut retenu est toujours le plus lointain des fonds mélangés, pour ne jamais
+      accuser une adresse au-delà de cette limite.
 
 Référence : `reference_taint` dans `scripts/make_fixtures.py`.
 Ne lit JAMAIS le champ `label` des transactions.
@@ -38,23 +41,20 @@ def propagate_taint(
     for tx in sorted(txs, key=lambda t: t["block_time_ms"]):
         if as_of_ms is not None and tx["block_time_ms"] > as_of_ms:
             break
-        taint_in, total_in, min_hop = 0.0, 0, None
+        taint_in, total_in, far_hop = 0.0, 0, None
         for spent in tx["inputs"]:
             address, amount = spent["address"], spent["amount_sompi"]
             known = max(balance.get(address, 0), amount)  # historique inconnu => fonds propres
-            if address in sources:
-                moved = float(amount)
-            else:
-                moved = tainted.get(address, 0.0) * amount / known if known else 0.0
+            moved = tainted.get(address, 0.0) * amount / known
             if moved > 0:
-                min_hop = hop[address] if min_hop is None else min(min_hop, hop[address])
+                far_hop = hop[address] if far_hop is None else max(far_hop, hop[address])
             tainted[address] = max(0.0, tainted.get(address, 0.0) - moved)
             balance[address] = known - amount
             taint_in += moved
             total_in += amount
 
         ratio = taint_in / total_in if total_in else 0.0  # coinbase : rien en entrée, rien de contaminé
-        if min_hop is not None and min_hop >= max_hops:
+        if far_hop is not None and far_hop >= max_hops:
             ratio = 0.0
         for received in tx["outputs"]:
             address, amount = received["address"], received["amount_sompi"]
@@ -62,8 +62,10 @@ def propagate_taint(
             if address in sources:
                 tainted[address] = tainted.get(address, 0.0) + amount
             elif ratio > 0:
+                # Une adresse vidée repart de zéro ; sinon elle garde le saut le plus lointain.
+                still_tainted = tainted.get(address, 0.0) >= MIN_TAINTED_SOMPI
+                hop[address] = max(hop[address], far_hop + 1) if still_tainted else far_hop + 1
                 tainted[address] = tainted.get(address, 0.0) + amount * ratio
-                hop[address] = min(hop.get(address, max_hops), min_hop + 1)
 
     return {
         address: {

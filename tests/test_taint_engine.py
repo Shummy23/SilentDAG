@@ -51,6 +51,40 @@ def test_nothing_before_the_wake():
     assert all(info["hop"] == 0 for info in taint.values()), "seuls les fantômes avant le réveil"
 
 
+def _tx(time_ms: int, inputs: list[tuple[str, int]], outputs: list[tuple[str, int]]) -> dict:
+    return {
+        "tx_id": hashlib.sha256(json.dumps([time_ms, inputs, outputs]).encode()).hexdigest(),
+        "block_hash": "0" * 64, "block_time_ms": time_ms, "daa_score": time_ms // 100,
+        "inputs": [{"address": a, "amount_sompi": v} for a, v in inputs],
+        "outputs": [{"address": a, "amount_sompi": v} for a, v in outputs],
+        "source": "synthetic", "label": "background",
+    }
+
+
+def test_spending_before_being_funded_is_clean():
+    """Review PR #4, point 3 : un futur fantôme paie un commerçant 10 min avant la dispersion."""
+    ghost, merchant = GHOSTS[0], _addr("innocent-merchant")
+    fanout_start = min(tx["block_time_ms"] for tx in TXS if tx["label"] == "fanout")
+    early = _tx(fanout_start - 600_000, [(ghost, 5_000_020_000)], [(merchant, 5_000_000_000)])
+    txs = sorted(TXS + [early], key=lambda tx: tx["block_time_ms"])
+    assert merchant not in propagate_taint(txs, GHOSTS, as_of_ms=CHECKPOINTS["T3"]["meta"]["as_of_ms"])
+
+
+def test_never_traces_beyond_max_hops():
+    """Review PR #4, mineur : une adresse qui reçoit des fonds sales une seconde fois, plus loin."""
+    ghost, a, b, z = (_addr(n) for n in ("g", "a", "b", "z"))
+    txs = [
+        _tx(1_000, [(_addr("funder"), 100)], [(ghost, 100)]),
+        _tx(2_000, [(ghost, 100)], [(a, 100)]),   # a : saut 1
+        _tx(3_000, [(a, 100)], [(b, 100)]),       # b : saut 2, a est vidé
+        _tx(4_000, [(b, 100)], [(a, 100)]),       # a : saut 3 pour ces fonds-là
+        _tx(5_000, [(a, 100)], [(z, 100)]),       # z serait le saut 4 : non tracé
+    ]
+    taint = propagate_taint(txs, [ghost], max_hops=3)
+    assert z not in taint
+    assert all(info["hop"] <= 3 for info in taint.values())
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):
