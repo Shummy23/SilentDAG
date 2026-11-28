@@ -62,7 +62,7 @@ def test_t2_and_t3_never_collapse_when_wake_ends_at_last_block():
 def test_derive_checkpoints_without_cluster_splits_period():
     txs = app.load_fixture_transactions()
     points = app.derive_checkpoints(txs, {"clusters": []})
-    assert points["T3"] <= txs[-1]["block_time_ms"]
+    assert points["T3"] == txs[-1]["block_time_ms"]
     assert [points[c] for c in app.CHECKPOINTS] == sorted(points.values())
 
 
@@ -81,6 +81,13 @@ def test_multi_input_transaction_links_every_sender():
     edges = app.build_edges([tx])
     assert set(edges) == {("a", "c"), ("b", "c")}
     assert edges[("a", "c")]["amount_sompi"] == 300 and edges[("b", "c")]["amount_sompi"] == 100
+
+
+def test_tx_count_counts_transactions_not_outputs():
+    tx = {"tx_id": "x", "block_time_ms": 0, "inputs": [{"address": "a", "amount_sompi": 500}],
+          "outputs": [{"address": "c", "amount_sompi": 200}, {"address": "c", "amount_sompi": 300}]}
+    edge = app.build_edges([tx])[("a", "c")]
+    assert edge["tx_count"] == 1 and edge["amount_sompi"] == 500
 
 
 def test_graph_physics_stays_off_after_set_options():
@@ -109,18 +116,67 @@ def test_engine_empty_dataset_falls_back_to_fixtures(monkeypatch):
     assert txs and error
 
 
-def test_copilot_failure_falls_back_to_preview(monkeypatch):
-    def boom(*_, **__):
-        raise TimeoutError("LLM injoignable")
+def _boom(*_, **__):
+    raise TimeoutError("LLM injoignable")
 
+
+def test_copilot_failure_falls_back_to_preview(monkeypatch):
     cluster = frames()["T3"]["clusters"][0]
     monkeypatch.setattr(app, "COPILOT_LIVE", True)
-    monkeypatch.setattr(app, "build_sar", boom, raising=False)
-    monkeypatch.setattr(app, "explain_cluster", boom, raising=False)
-    monkeypatch.setattr(app, "sar_to_markdown", boom, raising=False)
-    explanation, sar, sar_md, error = app.copilot_outputs(cluster)
+    monkeypatch.setattr(app, "build_sar", _boom, raising=False)
+    monkeypatch.setattr(app, "explain_cluster", _boom, raising=False)
+    monkeypatch.setattr(app, "sar_to_markdown", _boom, raising=False)
+    explanation, sar, sar_md, errors = app.copilot_outputs(cluster)
     assert "Aperçu intégré" in explanation and sar["report_id"] in sar_md
-    assert "LLM injoignable" in error
+    assert len(errors) == 2 and all("LLM injoignable" in e for e in errors)
+
+
+def test_llm_failure_keeps_the_real_sar(monkeypatch):
+    cluster = frames()["T3"]["clusters"][0]
+    monkeypatch.setattr(app, "COPILOT_LIVE", True)
+    monkeypatch.setattr(app, "build_sar", lambda c: {"report_id": "REAL-SAR"}, raising=False)
+    monkeypatch.setattr(app, "sar_to_markdown", lambda sar: "# REAL-SAR", raising=False)
+    monkeypatch.setattr(app, "explain_cluster", _boom, raising=False)
+    explanation, sar, sar_md, errors = app.copilot_outputs(cluster)
+    assert sar["report_id"] == "REAL-SAR" and sar_md == "# REAL-SAR"
+    assert "Aperçu intégré" in explanation and len(errors) == 1
+
+
+def test_copilot_failures_are_not_cached(monkeypatch):
+    import json
+
+    import pytest
+
+    calls = {"n": 0}
+
+    def flaky(cluster):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TimeoutError("wifi coupé")
+        return "rapport réel"
+
+    monkeypatch.setattr(app, "explain_cluster", flaky, raising=False)
+    key = json.dumps({"cluster_id": "flaky-test", "n": 1})
+    with pytest.raises(TimeoutError):
+        app.cached_explain(key)
+    assert app.cached_explain(key) == "rapport réel"   # le réseau revient : vrai rapport
+    assert app.cached_explain(key) == "rapport réel" and calls["n"] == 2  # succès mis en cache
+
+
+def test_engine_label_shows_fallback(monkeypatch):
+    monkeypatch.setattr(app, "ENGINE_LIVE", True)
+    assert app.engine_label(None) == "modules réels"
+    assert "REPLI" in app.engine_label("ValueError: aucune transaction")
+
+
+def test_integrated_engine_really_runs():
+    """En mode intégré, la démo ne doit PAS retomber silencieusement sur les fixtures."""
+    import pytest
+
+    if not app.ENGINE_LIVE:
+        pytest.skip("modules ingestor / graph-engine absents (branche seule)")
+    _, _, error = app.load_engine_data(False)
+    assert error is None, error
 
 
 def test_focus_contains_every_flagged_node_and_is_deterministic():
