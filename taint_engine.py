@@ -27,10 +27,14 @@ def propagate_taint(
     tainted_sources: list[str],
     as_of_ms: int | None = None,
     max_hops: int = 3,
+    tainting_tx_ids: set[str] | None = None,
 ) -> dict[str, TaintInfo]:
     """Contamination de chaque adresse touchée par les fonds de `tainted_sources`.
 
     Seules les transactions avec `block_time_ms <= as_of_ms` sont prises en compte.
+    Avec `tainting_tx_ids` (par exemple les transactions de la dispersion), une source n'est
+    salie que par ce qu'elle reçoit dans ces transactions : un paiement propre reçu plus tard
+    reste propre. Sans ce paramètre, tout ce que reçoit une source est sale.
     Renvoie uniquement les adresses qui détiennent encore des fonds contaminés.
     """
     sources = set(tainted_sources)
@@ -60,7 +64,8 @@ def propagate_taint(
             address, amount = received["address"], received["amount_sompi"]
             balance[address] = balance.get(address, 0) + amount
             if address in sources:
-                tainted[address] = tainted.get(address, 0.0) + amount
+                if tainting_tx_ids is None or tx["tx_id"] in tainting_tx_ids:
+                    tainted[address] = tainted.get(address, 0.0) + amount
             elif ratio > 0:
                 # Une adresse vidée repart de zéro ; sinon elle garde le saut le plus lointain.
                 still_tainted = tainted.get(address, 0.0) >= MIN_TAINTED_SOMPI

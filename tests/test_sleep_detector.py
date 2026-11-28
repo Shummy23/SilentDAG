@@ -210,6 +210,59 @@ def test_hibernation_is_never_negative():
         assert all(c["hibernation_ms"] >= 0 for c in _analyze_at(txs, checkpoint)["clusters"]), checkpoint
 
 
+# --------------------------------------------------------------------------- #
+# Questions du jury : contournement, contamination datée, volume
+# --------------------------------------------------------------------------- #
+
+def test_spread_wake_converging_on_collectors_is_still_caught():
+    """Le blanchisseur étale son réveil sur 10 min, mais tout part vers les mêmes collecteurs."""
+    wakes = sorted((tx for tx in TXS if tx["label"] == "wake"), key=lambda tx: tx["tx_id"])
+    spread = {tx["tx_id"]: _tx(tx["block_time_ms"] + k * 25_000,
+                               [(i["address"], i["amount_sompi"]) for i in tx["inputs"]],
+                               [(o["address"], o["amount_sompi"]) for o in tx["outputs"]])
+              for k, tx in enumerate(wakes)}
+    txs = sorted((spread.get(tx["tx_id"], tx) for tx in TXS), key=lambda tx: (tx["block_time_ms"], tx["tx_id"]))
+    flagged = _flagged(_analyze_at(txs, "T3"))
+    assert [c["status"] for c in flagged] == ["CRITICAL_SLEEPER_CELL"]
+    assert set(flagged[0]["ghost_addresses"]) == GHOSTS
+    assert len(flagged[0]["collectors"]) == 3
+
+
+def test_exchange_clients_are_not_mistaken_for_convergence():
+    """Les clients de l'exchange paient quelques boutiques : ce n'est pas une convergence de cellule."""
+    analysis = _at("T3")
+    exchange = [c for c in analysis["clusters"] if c["source_address"] == _addr("exchange")]
+    assert [c["status"] for c in exchange] == ["CLEARED"]
+
+
+def test_clean_money_received_by_a_ghost_later_is_not_counted_dirty():
+    """Seul l'argent de la dispersion est sale. Un paiement propre reçu ensuite se mélange au
+    prorata (modèle haircut) : le commerçant payé après n'est sale qu'à hauteur de ce mélange."""
+    ghost, payer, merchant = sorted(GHOSTS)[0], _addr("honest-payer"), _addr("innocent-merchant")
+    funding = next(o["amount_sompi"] for tx in FANOUT for o in tx["outputs"] if o["address"] == ghost)
+    clean = 50_000_000_000
+    wake_end = max(tx["block_time_ms"] for tx in TXS if tx["label"] == "wake")
+    txs = _with([
+        _tx(T0 + 3_600_000, [(payer, clean + 20_000)], [(ghost, clean)]),
+        _tx(wake_end + 600_000, [(ghost, clean)], [(merchant, clean - 20_000)]),
+    ])
+    merchant_pct = _analyze_at(txs, "T3")["taint"][merchant]["taint_pct"]
+    assert abs(merchant_pct - 100 * funding / (funding + clean)) < 0.5, merchant_pct
+
+
+def test_large_volume_stays_fast():
+    """Un payeur très actif (3 000 paiements sans pause) ne doit pas faire exploser le temps d'analyse."""
+    import time
+
+    hot = _addr("busy-hot-wallet")
+    stream = [_tx(T0 - 3_600_000 + k * 400, [(hot, 1_000_020_000)], [(_addr(f"client-x{k}"), 1_000_000_000)])
+              for k in range(3_000)]
+    txs = _with(stream)
+    started = time.perf_counter()
+    analyze(txs, CHECKPOINTS["T3"]["meta"]["as_of_ms"])
+    assert time.perf_counter() - started < 1.0
+
+
 def _skip(reason: str) -> None:
     """Ignore le test sous pytest (compté comme ignoré, pas comme réussi) ; simple retour sinon."""
     if "pytest" not in sys.modules:  # lancement direct : python tests/test_sleep_detector.py
