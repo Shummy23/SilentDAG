@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import random
 import statistics
 import time
@@ -35,6 +36,8 @@ import requests
 from contracts import BLOCK_INTERVAL_MS, SOMPI_PER_KAS, Transaction, validate_transactions
 
 API_BASE = "https://api.kaspa.org"
+TESTNET_API_BASE = "https://api-tn10.kaspa.org"   # testnet-10 : cellule dormante réelle (scripts/testnet_cell.py)
+DATASET_ENV = "SILENTDAG_DATASET"                # chemin d'un jeu de données capturé à rejouer tel quel
 HTTP_TIMEOUT_S = 20
 MAX_HTTP_ATTEMPTS = 5
 PARALLEL_DOWNLOADS = 4
@@ -337,12 +340,58 @@ def build_demo_dataset(use_live: bool = True, seed: int = 42) -> list[Transactio
     Ordre de repli pour le trafic réel : API Kaspa -> data/live_snapshot.json -> bruit
     synthétique. Avec `use_live=False` le résultat est identique à chaque exécution.
     """
+    recorded = os.environ.get(DATASET_ENV)
+    if recorded:  # jeu capturé (ex. vraie cellule du testnet) : rejoué tel quel, rien n'est injecté
+        txs = json.loads(Path(recorded).read_text())
+        validate_transactions(txs)
+        return txs
     background = _load_live(use_live)
     clock, start_ms, end_ms = _clock_for(background)
     txs = background + generate_decoys(clock, start_ms, end_ms, seed)
     if not background:
         txs += generate_p2p_noise(clock, start_ms, end_ms, seed)
     txs = inject_sleeper_cell(sorted(txs, key=lambda tx: tx["block_time_ms"]), seed)
+    validate_transactions(txs)
+    return txs
+
+
+def capture_testnet(scenario: dict[str, list[str]], background_blocks: int = 1500,
+                    seed: int = 42) -> list[Transaction]:
+    """Capture une VRAIE cellule dormante du testnet-10, au milieu du trafic réel.
+
+    `scenario` associe une étiquette (fanout, wake, hop) aux identifiants des transactions
+    envoyées par `scripts/testnet_cell.py`. Pour chacune, on télécharge la tranche complète de
+    100 blocs de chaîne qui l'a acceptée, avec tout le trafic réel qu'elle contient. S'y ajoutent
+    un échantillon de bruit de fond et les leurres synthétiques (aucune cellule injectée).
+
+    En production, la capture serait continue ; ici, on cible les instants du scénario pour que
+    la démo reste légère. L'étiquette sert uniquement de vérité terrain : le moteur ne la lit jamais.
+    """
+    global API_BASE
+    previous, API_BASE = API_BASE, TESTNET_API_BASE
+    try:
+        background = fetch_live_transactions(max_blocks=background_blocks)
+        labels = {tx_id: label for label, ids in scenario.items() for tx_id in ids}
+        starts: set[int] = set()
+        for tx_id in labels:
+            accepted = int(_get(f"/transactions/{tx_id}", inputs="false", outputs="false")["accepting_block_blue_score"])
+            start = accepted - accepted % CHAIN_SLICE_BLOCKS
+            starts.update((start, start + CHAIN_SLICE_BLOCKS))  # la tranche suivante, au cas où
+        with ThreadPoolExecutor(max_workers=PARALLEL_DOWNLOADS) as pool:
+            pages = list(pool.map(_fetch_chain_slice, sorted(starts)))
+    finally:
+        API_BASE = previous
+
+    unique = {tx["tx_id"]: tx for tx in background}
+    unique.update({tx["tx_id"]: tx for page in pages for tx in page})
+    missing = [tx_id for tx_id in labels if tx_id not in unique]
+    if missing:
+        raise RuntimeError(f"{len(missing)} transaction(s) du scénario introuvables dans les tranches : {missing[:3]}")
+    for tx_id, label in labels.items():
+        unique[tx_id]["label"] = label
+    txs = sorted(unique.values(), key=lambda tx: (tx["block_time_ms"], tx["tx_id"]))
+    clock, start_ms, end_ms = _clock_for(txs)
+    txs = sorted(txs + generate_decoys(clock, start_ms, end_ms, seed), key=lambda tx: (tx["block_time_ms"], tx["tx_id"]))
     validate_transactions(txs)
     return txs
 
