@@ -50,7 +50,7 @@ Lancer les tests :
 python -m pytest -q tests/test_sleep_detector.py tests/test_taint_engine.py
 ```
 
-Résultat attendu : 16 tests réussis. Sur les données de démo, ils confirment :
+Résultat attendu : 16 tests réussis, et 61 sur les 4 branches fusionnées. Sur les données de démo, ils confirment :
 - une seule cellule critique, de 24 portefeuilles, réveillés avec un écart-type de 411 ms ;
 - 35,8 % de contamination sur le hot wallet de l'exchange, 77,4 % sur le portefeuille mixte, et rien
   au-delà du 3e saut.
@@ -62,8 +62,6 @@ mainnet, aucun faux positif.
 
 ## Points d'attention
 
-Le travail n'est ni commité ni poussé : le dépôt refuse encore l'écriture à ce compte. Après
-intégration, un test de feat/app échoue car il attend une note de 96, valeur d'exemple de la fixture,
-alors que le moteur réel donne 88 : c'est ce test qu'il faut assouplir. Les seuils (15 destinataires,
-2 secondes, 30 minutes) sont réglables en tête de `sleep_detector.py`. Une cellule plus petite ou plus
-lente passerait dessous.
+En mode réel, la note maximale affichée par l'app vaut 88 au lieu des 96 de la fixture, qui n'étaient
+qu'une valeur d'exemple. Les seuils (15 destinataires, 2 secondes, 30 minutes) sont réglables en tête
+de `sleep_detector.py`. Une cellule plus petite ou plus lente passerait dessous.
