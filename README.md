@@ -64,6 +64,10 @@ streamlit run app.py
 - **Copilote** : explication du cluster sélectionné, tableau « où sont partis les fonds »,
   export du SAR en JSON et Markdown.
 
+| T0 · Dispersion | T1 · Hibernation | T2 · Réveil synchronisé |
+|---|---|---|
+| ![T0](docs/screenshots/app-t0-dispersion.png) | ![T1](docs/screenshots/app-t1-hibernation.png) | ![T2](docs/screenshots/app-t2-reveil.png) |
+
 Script de démo (3 min) : lancer la lecture, s'arrêter sur T1 (24 fantômes orange, rien ne bouge),
 puis T2 (les 24 passent au rouge en 1,8 s = 18 blocs Kaspa), puis T3 (fonds contaminés en violet),
 et exporter le SAR.
