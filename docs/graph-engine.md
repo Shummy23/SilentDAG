@@ -23,15 +23,19 @@ aucune identité, et ne jamais lire la réponse cachée dans les données de dé
 - Résistance aux contournements. Une dispersion qui enchaîne des adresses de monnaie reste une seule
   rafale. Un paiement banal séparé d'au moins 1 seconde n'y est pas mêlé. Une ou deux micro-dépenses
   isolées (10 % des portefeuilles au plus) ne disculpent pas la cellule.
-- Disculpation automatique. Au-delà de cette tolérance, des réveils étalés, comme ceux des clients
-  d'un exchange, blanchissent le groupe et plafonnent sa note à 15 sur 100. Pools de minage et paies,
+- Réveil étalé mais coordonné. Si les fantômes vident l'argent de la dispersion vers 3 collecteurs au
+  plus (au moins 90 % de ce qu'ils ont reçu), la cellule est critique dès que 80 % ont bougé, même si
+  le réveil s'étale sur 10 minutes. Des clients qui dépensent une partie de leur solde chez des
+  commerçants ne remplissent pas cette condition.
+- Disculpation automatique. Au-delà de la tolérance, des réveils étalés sans convergence, comme ceux
+  des clients d'un exchange, blanchissent le groupe et plafonnent sa note à 15 sur 100. Pools de minage et paies,
   aux montants identiques, ne sont jamais retenus.
 - Note de risque sur 100, avec des poids qui croissent avec l'étape de l'attaque : montants
   irréguliers 20, sommeil 25, réveil synchronisé 35, avis statistique (IsolationForest) 20. L'avis
   statistique ajuste la note mais ne décide jamais du statut. Tant qu'il n'est pas disponible, il
   compte pour un avis neutre, et la formule ne change jamais.
 - Suivi de l'argent sale sur 3 sauts maximum, dilué au prorata des fonds propres mélangés : 100 KAS
-  sales et 300 KAS propres donnent une sortie sale à 25 %. Seul l'argent reçu par un fantôme est sale,
+  sales et 300 KAS propres donnent une sortie sale à 25 %. Seul l'argent reçu à la dispersion est sale,
   et un collecteur commun à deux cellules affiche le même pourcentage partout.
 
 ## Fonctionnement
@@ -56,8 +60,8 @@ Lancer les tests :
 python -m pytest -q tests/test_sleep_detector.py tests/test_taint_engine.py
 ```
 
-Résultat attendu : 22 tests réussis et 1 ignoré, le test de bout en bout, qui ne tourne qu'avec
-l'ingestor. Sur les branches fusionnées, 80 tests réussis. Sur les données de démo, ils confirment :
+Résultat attendu : 27 tests réussis pour le moteur ; sur l'ensemble du projet, 84 réussis et
+1 ignoré (le test du copilote qui demande la librairie `anthropic`). Sur les données de démo, ils confirment :
 - une seule cellule critique, de 24 portefeuilles, réveillés avec un écart-type de 411 ms ;
 - 35,8 % de contamination sur le hot wallet de l'exchange, 77,4 % sur le portefeuille mixte, et rien
   au-delà du 3e saut ;
@@ -72,7 +76,7 @@ mainnet, aucun faux positif.
 
 ## Points d'attention
 
-En mode réel, la note maximale vaut 88 au lieu des 96 de la fixture, qui n'étaient qu'une valeur
+Sur 45 000 transactions, une analyse prend environ 0,8 s. En mode réel, la note maximale vaut 88 au lieu des 96 de la fixture, qui n'étaient qu'une valeur
 d'exemple. Un paiement banal placé moins de 1 seconde avant la dispersion y serait encore mêlé. La
 monnaie de la dernière transaction d'une dispersion chaînée est comptée comme un fantôme, ce qui ne
 vise que le blanchisseur. Les seuils (15 destinataires, 2 secondes, 30 minutes) sont réglables en tête

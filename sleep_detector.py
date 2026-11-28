@@ -35,6 +35,10 @@ DORMANCY_MIN_MS = 30 * 60_000
 WAKE_SIGMA_MAX_MS = 800
 WAKE_WINDOW_MAX_MS = 3_000
 WAKE_QUORUM = 0.8               # part des fantômes qui doit se réveiller dans la même rafale
+CONVERGENCE_MAX_COLLECTORS = 3  # réveil lent mais coordonné : tout part vers 3 adresses au plus
+CONVERGENCE_MIN_VALUE = 0.9     # part de l'argent reçu à la dispersion qui doit y finir : un
+                                # fantôme se vide, un client ne dépense qu'une partie de son solde
+CONVERGENCE_MIN_EVIDENCE = 0.25  # part des fantômes réveillés avant de juger la convergence
 SPREAD_TOLERANCE = 0.1          # dépenses isolées tolérées avant de disculper (au moins 1) :
                                 # une ou deux micro-dépenses ne blanchissent pas une cellule
 AMOUNT_ROUNDING_SOMPI = SOMPI_PER_KAS // 100   # arrondi à 0,01 KAS avant l'entropie
@@ -112,10 +116,14 @@ def analyze(txs: list[Transaction], as_of_ms: int | None = None) -> Analysis:
 
     # Une seule propagation pour toutes les cellules : un collecteur commun affiche le même
     # pourcentage partout. Chaque cellule ne liste que les sorties atteintes par ses fonds.
+    # Seul l'argent de la dispersion est sale : un paiement propre reçu ensuite par un fantôme ne l'est pas.
     critical = [c for c in clusters if c["status"] == "CRITICAL_SLEEPER_CELL"]
-    taint = propagate_taint(past, [g for c in critical for g in c["ghost_addresses"]], as_of_ms) if critical else {}
+    dispersion = {tx_id for c in critical for tx_id in c["fanout_tx_ids"]}
+    taint = (propagate_taint(past, [g for c in critical for g in c["ghost_addresses"]], as_of_ms,
+                             tainting_tx_ids=dispersion) if critical else {})
     for cluster in critical:
-        reached = propagate_taint(past, cluster["ghost_addresses"], as_of_ms) if len(critical) > 1 else taint
+        reached = (propagate_taint(past, cluster["ghost_addresses"], as_of_ms,
+                                   tainting_tx_ids=set(cluster["fanout_tx_ids"])) if len(critical) > 1 else taint)
         cluster["exit_taint"] = _exit_taint({a: taint[a] for a in reached if a in taint})
     daa_scores = [tx["daa_score"] for tx in past]
     return {
@@ -180,20 +188,47 @@ def _split_on_pauses(sent: list[Transaction]) -> list[list[Transaction]]:
 
 
 def _densest_windows(series: list[Transaction], min_recipients: int) -> list[list[Transaction]]:
-    """Fenêtres de moins de 2 s qui touchent le plus de destinataires, sans chevauchement."""
-    best: tuple[int, int, int] | None = None  # (destinataires, début, fin exclue)
+    """Fenêtres de moins de 2 s qui touchent le plus de destinataires, sans chevauchement.
+
+    Fenêtre glissante à compteurs : chaque transaction entre et sort une seule fois, le coût
+    reste linéaire même pour un payeur qui émet des milliers de paiements sans pause.
+    Un destinataire est une adresse payée dans la fenêtre qui n'y paie pas elle-même (monnaie).
+    """
+    paid: Counter = Counter()    # sorties reçues dans la fenêtre, par adresse
+    spent: Counter = Counter()   # entrées dépensées dans la fenêtre, par adresse
+    count = 0                    # destinataires distincts dans la fenêtre
+
+    def is_recipient(address: str) -> bool:
+        return paid[address] > 0 and spent[address] == 0
+
+    def move(tx: Transaction, step: int) -> None:
+        nonlocal count
+        touched = {io["address"] for io in tx["inputs"]} | {io["address"] for io in tx["outputs"]}
+        before = {a: is_recipient(a) for a in touched}
+        for io in tx["outputs"]:
+            paid[io["address"]] += step
+        for address in {io["address"] for io in tx["inputs"]}:
+            spent[address] += step
+        count += sum(is_recipient(a) - before[a] for a in touched)
+
+    windows: list[tuple[int, int, int]] = []  # (destinataires, début, fin exclue), une par début
+    end = 0
     for start in range(len(series)):
-        end = start
         while end < len(series) and series[end]["block_time_ms"] - series[start]["block_time_ms"] < FANOUT_MAX_DURATION_MS:
+            move(series[end], +1)
             end += 1
-        count = len(_recipients(series[start:end]))
-        if best is None or count > best[0]:
-            best = (count, start, end)
-    if best is None or best[0] < min_recipients:
-        return []
-    _, start, end = best
-    return (_densest_windows(series[:start], min_recipients) + [series[start:end]]
-            + _densest_windows(series[end:], min_recipients))
+        if count >= min_recipients:
+            windows.append((count, start, end))
+        move(series[start], -1)
+
+    # Les plus denses d'abord (la plus ancienne à égalité), sans chevauchement.
+    taken = [False] * len(series)
+    chosen = []
+    for _, start, end in sorted(windows, key=lambda w: (-w[0], w[1])):
+        if not any(taken[start:end]):
+            taken[start:end] = [True] * (end - start)
+            chosen.append(series[start:end])
+    return sorted(chosen, key=lambda burst: burst[0]["block_time_ms"])
 
 
 def _recipients(burst: list[Transaction]) -> dict[str, int]:
@@ -291,12 +326,21 @@ def _cluster_status(fanout: dict, spends: dict[str, list[Transaction]], as_of_ms
     in_progress = sum(as_of_ms - t < WAKE_WINDOW_MAX_MS for t in wake_times)  # rafale peut-être en cours
     isolated = len(wake_times) - in_progress
     tolerated = max(1, int(SPREAD_TOLERANCE * len(fanout["ghosts"])))
+    n = len(fanout["ghosts"])
+    # Parade au réveil étalé : des clients paient des commerçants variés, une cellule vide tout
+    # vers quelques collecteurs, quel que soit le délai entre les réveils.
+    converging = (len(wakes) >= max(2, CONVERGENCE_MIN_EVIDENCE * n)
+                  and _converges(fanout, wakes) and wake_times[0] - fanout["end_ms"] >= DORMANCY_MIN_MS)
+    by_convergence = converging and len(wakes) >= WAKE_QUORUM * n
 
     if synchronized and burst[0] - fanout["end_ms"] >= DORMANCY_MIN_MS:
         status, hibernation = "CRITICAL_SLEEPER_CELL", burst[0] - fanout["end_ms"]
+    elif by_convergence:
+        status, hibernation = "CRITICAL_SLEEPER_CELL", wake_times[0] - fanout["end_ms"]
+        burst, sigma = wake_times, statistics.pstdev(wake_times)
     elif synchronized:
         status, hibernation = "FANOUT_DETECTED", burst[0] - fanout["end_ms"]  # réveil groupé, mais sans sommeil
-    elif isolated > tolerated:
+    elif isolated > tolerated and not converging:
         status, hibernation = "CLEARED", wake_times[0] - fanout["end_ms"]
     else:
         hibernation = as_of_ms - fanout["end_ms"]  # la grande majorité dort encore
@@ -311,8 +355,30 @@ def _cluster_status(fanout: dict, spends: dict[str, list[Transaction]], as_of_ms
         "hibernation_ms": hibernation,
         "wake_sigma_ms": round(sigma, 1) if critical else None,
         "wake_window_ms": burst[-1] - burst[0] if critical else None,
-        "sync": len(burst) / len(fanout["ghosts"]) * (1 - 0.5 * sigma / WAKE_SIGMA_MAX_MS) if critical else 0.0,
+        # Réveil serré : signal plein, modulé par σ. Réveil lent mais convergent : demi-signal,
+        # la destination commune est une preuve moins forte que la synchronisation.
+        "sync": (0.0 if not critical
+                 else len(wakes) / n * 0.5 if by_convergence and not synchronized
+                 else len(burst) / n * (1 - 0.5 * sigma / WAKE_SIGMA_MAX_MS)),
     }
+
+
+def _converges(fanout: dict, wakes: dict[str, Transaction]) -> bool:
+    """Les fantômes réveillés ont-ils vidé l'argent de la dispersion chez une poignée de collecteurs ?
+
+    On compare à ce qu'ils ont reçu à la dispersion, pas à ce qu'ils ont dépensé : des clients
+    qui paient 40 KAS sur 475 vers les mêmes boutiques ne « convergent » pas.
+    """
+    funded = dict(zip(fanout["ghosts"], fanout["amounts"]))
+    excluded = set(fanout["ghosts"]) | {fanout["source"]}
+    received: Counter = Counter()
+    for tx in {tx["tx_id"]: tx for tx in wakes.values()}.values():
+        for out in tx["outputs"]:
+            if out["address"] not in excluded:
+                received[out["address"]] += out["amount_sompi"]
+    total = sum(funded[g] for g in wakes)
+    top = sum(amount for _, amount in received.most_common(CONVERGENCE_MAX_COLLECTORS))
+    return total > 0 and top >= CONVERGENCE_MIN_VALUE * total
 
 
 def _densest_wake_burst(wake_times: list[int]) -> list[int]:
