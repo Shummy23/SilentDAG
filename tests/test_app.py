@@ -246,6 +246,107 @@ def test_play_button_runs_through_to_t3_without_error():
     assert at.session_state["playing"] is False
 
 
+# --------------------------------------------------------------------------- #
+# Vue du graphe et guidage pas à pas
+# --------------------------------------------------------------------------- #
+
+def _demo_view():
+    txs, frames = app.load_fixture_transactions(), app.load_fixture_checkpoints()
+    focus = app.select_focus_nodes(txs, frames, sample=30)
+    edges = app.build_edges(txs)
+    layout = app.compute_layout(focus, edges, app.core_nodes(frames, focus, edges))
+    return frames, focus, layout
+
+
+def test_camera_frames_every_signalled_node_and_ignores_cleared_groups():
+    frames, focus, layout = _demo_view()
+    signalled = app.signalled_nodes(frames) & focus
+    cleared = {a for f in frames.values() for c in f["clusters"] if c["status"] == "CLEARED"
+               for a in (c["source_address"], *c["ghost_addresses"])}
+    assert signalled and not signalled & cleared
+    cam = app.graph_camera(layout, signalled)
+    for a in signalled:
+        x, y = layout[a]
+        assert abs(x - cam["x"]) <= cam["w"] / 2 and abs(y - cam["y"]) <= cam["h"] / 2
+
+
+def test_graph_view_is_fixed_and_wheel_does_not_zoom():
+    options = app.json.loads(app.GRAPH_OPTIONS)
+    assert options["interaction"]["zoomView"] is False and options["interaction"]["dragView"] is False
+    script = app.camera_script({"x": 1.0, "y": 2.0, "w": 300.0, "h": 200.0})
+    assert "moveTo" in script and "animation:false" in script and "https://" not in script
+
+
+def test_guide_quotes_the_real_figures_at_each_step():
+    frames, _, _ = _demo_view()
+    cell = app.story_cluster(frames)
+    assert str(cell["ghost_count"]) in app.phase_guide(frames, "T0")
+    assert app.format_duration(cell["wake_window_ms"]) in app.phase_guide(frames, "T2")
+    assert all(app.phase_guide(frames, name) for name in app.CHECKPOINTS)
+
+
+def test_guide_without_cell_says_nothing_should_turn_red():
+    frames = {name: {**f, "clusters": []} for name, f in app.load_fixture_checkpoints().items()}
+    assert app.story_cluster(frames) is None
+    assert "rouge" in app.phase_guide(frames, "T2")
+
+
+def test_ledger_lists_the_cell_transactions_in_order():
+    txs, frames = app.load_fixture_transactions(), app.load_fixture_checkpoints()
+    cell = app.story_cluster(frames)
+    rows = app.cell_transactions(txs, frames["T3"], cell)
+    steps = [r["Étape"] for r in rows]
+    assert steps.count("Dispersion") == len(cell["fanout_tx_ids"])
+    assert steps.count("Réveil") == cell["ghost_count"]
+    assert steps.count("Propagation") >= 1
+    assert steps == sorted(steps, key=["Dispersion", "Réveil", "Propagation"].index), "ordre de l'attaque"
+    assert rows[0]["Temps"] == "+0,0 s"
+    beyond = app.short_address(next(o["address"] for t in txs for o in t["outputs"]
+                                     if t["label"] == "hop" and t["block_time_ms"] == max(
+                                         x["block_time_ms"] for x in txs if x["label"] == "hop")))
+    assert all(beyond not in r["Vers"] for r in rows), "le 4e saut n'est pas suivi"
+
+
+def test_ledger_only_shows_the_past_and_never_reads_labels():
+    txs, frames = app.load_fixture_transactions(), app.load_fixture_checkpoints()
+    cell = app.story_cluster(frames)
+    assert {r["Étape"] for r in app.cell_transactions(txs, frames["T0"], cell)} == {"Dispersion"}
+    blind = [{**t, "label": "background"} for t in txs]
+    assert app.cell_transactions(blind, frames["T3"], cell) == app.cell_transactions(txs, frames["T3"], cell)
+
+
+def test_severity_levels_match_monitoring_tools():
+    assert [app.severity(r) for r in (88, 60, 40, 10)] == ["Sévère", "Haute", "Moyenne", "Basse"]
+
+
+def test_journal_tells_the_story_one_step_at_a_time():
+    txs, frames = app.load_fixture_transactions(), app.load_fixture_checkpoints()
+    journal = {name: app.case_journal(txs, frames, name) for name in app.CHECKPOINTS}
+    assert [len(journal[n]) for n in app.CHECKPOINTS] == [1, 2, 3, 4], "un événement de plus par étape"
+    assert journal["T0"][0][0] == "+0,0 s" and "Dispersion" in journal["T0"][0][1]
+    assert "Alerte" in journal["T2"][2][1] and "Alerte" not in " ".join(t for _, t in journal["T1"])
+    assert journal["T3"][:3] == journal["T2"], "le passé ne change pas d'une étape à l'autre"
+
+
+def test_relative_time_reads_well_aloud():
+    assert app.relative_time(300) == "+0,3 s"
+    assert app.relative_time(4 * 3_600_000 + 1_200) == "+4 h 00 min 1,2 s"
+
+
+def test_next_and_previous_buttons_walk_the_steps():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=90).run()
+    nxt = next(b for b in at.button if b.label == "Suivant →")
+    for name in ("T1", "T2", "T3"):
+        nxt.click().run()
+        nxt = next(b for b in at.button if b.label == "Suivant →")
+        assert not at.exception and at.session_state["frame_label"] == app.CHECKPOINT_LABELS[name]
+    assert nxt.disabled
+    next(b for b in at.button if b.label == "← Précédent").click().run()
+    assert at.session_state["frame_label"] == app.CHECKPOINT_LABELS["T2"]
+
+
 if __name__ == "__main__":
     import pytest
 

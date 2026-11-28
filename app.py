@@ -241,6 +241,16 @@ def core_nodes(frames: dict[str, dict], focus: set[str], edges: dict[tuple[str, 
     return flagged & focus
 
 
+def signalled_nodes(frames: dict[str, dict]) -> set[str]:
+    """Adresses signalées à une phase quelconque, hors groupes disculpés : ce que la caméra doit cadrer."""
+    signalled = {a for frame in frames.values() for a in frame["nodes"]}
+    for frame in frames.values():
+        for c in frame["clusters"]:
+            if c["status"] != "CLEARED":
+                signalled.update([c["source_address"], *c["ghost_addresses"], *c["collectors"]])
+    return signalled
+
+
 def short_address(address: str) -> str:
     body = address.split(":", 1)[-1]
     return f"{body[:6]}…{body[-4:]}"
@@ -254,8 +264,8 @@ def node_label(frame: dict, address: str) -> str:
     state = node_state(frame, address)
     if state["status"] == "TAINTED":
         return f"{state['taint_pct']:.1f} %"
-    if any(c["source_address"] == address for c in frame["clusters"]):
-        return "source"
+    if any(c["source_address"] == address and c["status"] != "CLEARED" for c in frame["clusters"]):
+        return "source"  # un groupe disculpé n'a plus de « source » à montrer
     return " "  # pyvis afficherait l'adresse complète si le libellé était vide
 
 
@@ -364,7 +374,7 @@ def copilot_outputs(cluster: dict, explain=None, sar_builder=None) -> tuple[str,
 
 CSS = """
 <style>
-.block-container {padding-top: 2.2rem; max-width: 1500px;}
+.block-container {padding-top: 1.2rem; max-width: 1500px;}
 h1, h2, h3 {letter-spacing: 0; font-weight: 600;}
 .sd-mono, .sd-num {font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
                    font-variant-numeric: tabular-nums;}
@@ -398,15 +408,30 @@ div[data-testid="stSliderTickBarMax"] {display:none;}
 .sd-risk-top .sd-num {color:#f2f0ed; font-size:1.05rem; font-weight:600;}
 .sd-bar {height:6px; background:#22252a; border-radius:3px; overflow:hidden;}
 .sd-bar > div {height:100%;}
-div[data-testid="stMetric"] {border-top:1px solid #272a2f; padding:.55rem 0 .2rem;}
-div[data-testid="stMetricValue"] {color:#f2f0ed; font-size:1.6rem; font-weight:600;}
+.sd-live {color:#8a8f98; font-size:.82rem; display:flex; align-items:center; gap:.45rem;}
+.sd-pulse {width:.5rem; height:.5rem; border-radius:50%; background:#2ecc71; box-shadow:0 0 0 0 rgba(46,204,113,.6);
+           animation:sd-pulse 2s infinite;}
+@keyframes sd-pulse {70% {box-shadow:0 0 0 .45rem rgba(46,204,113,0);} 100% {box-shadow:0 0 0 0 rgba(46,204,113,0);}}
+.sd-alert-id {display:flex; justify-content:space-between; color:#8a8f98; font-size:.8rem; margin-bottom:.15rem;}
+.sd-alert-id b {color:#f2f0ed; font-weight:600;}
+.sd-rule {color:#b9bcc2; font-size:.85rem; margin:.1rem 0 .2rem;}
+.sd-log {display:grid; grid-template-columns:9.5rem 1fr; gap:.8rem; padding:.45rem 0; border-bottom:1px solid #1f2226;
+         font-size:.88rem; color:#c9ccd1;}
+.sd-log .sd-mono {color:#8a8f98; font-size:.8rem;}
+.sd-guide {border-left:3px solid #272a2f; padding:.35rem .8rem; margin:.1rem 0 .6rem; color:#c9ccd1; font-size:.92rem;}
+.sd-guide b {color:#f2f0ed; margin-right:.6rem; font-weight:600;}
+div[data-testid="stMetric"] {border-top:1px solid #272a2f; padding:.35rem 0 0;}
+div[data-testid="stMetricValue"] {color:#f2f0ed; font-size:1.3rem; font-weight:600;}
 </style>
 """
 
 
 GRAPH_OPTIONS = json.dumps({
     "physics": {"enabled": False},
-    "interaction": {"hover": True, "tooltipDelay": 80, "zoomView": True, "dragNodes": True},
+    # Vue fixe : la molette fait défiler la page au lieu de zoomer, et la caméra ne bouge pas
+    # d'une phase à l'autre (voir graph_camera). Le survol garde les infobulles.
+    "interaction": {"hover": True, "tooltipDelay": 80, "zoomView": False, "dragView": False,
+                    "dragNodes": False},
     "edges": {"smooth": {"type": "continuous"}},
 })
 GRAPH_CSS = (f"<style>html,body{{margin:0;background:{BACKGROUND};}}"
@@ -427,12 +452,40 @@ def engine_label(data_error: str | None) -> str:
     return "fixtures (REPLI après échec du moteur)" if data_error else "modules réels"
 
 
+CAMERA_MARGIN = 140  # marge autour de la cellule, en unités du graphe (rayon des nœuds + étiquettes)
+
+
+def graph_camera(layout: dict[str, tuple[float, float]], core: set[str]) -> dict[str, float]:
+    """Cadre fixe pour tout le Time-Lapse : la zone de toutes les adresses signalées, à toutes les phases.
+
+    vis-network recadre sinon sur les nœuds visibles, qui changent à chaque phase : la cellule
+    sautait d'une image à l'autre, et l'anneau de bruit de fond écrasait tout à 26 % de sa taille,
+    au point de masquer les étiquettes (pourcentages de contamination). Le bruit de fond peut
+    déborder du cadre : il sert de décor.
+    """
+    points = [layout[a] for a in core if a in layout] or list(layout.values()) or [(0.0, 0.0)]
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    return {"x": (min(xs) + max(xs)) / 2, "y": (min(ys) + max(ys)) / 2,
+            "w": max(xs) - min(xs) + 2 * CAMERA_MARGIN, "h": max(ys) - min(ys) + 2 * CAMERA_MARGIN}
+
+
+def camera_script(camera: dict[str, float]) -> str:
+    """Place la caméra sur le cadre, à la taille réelle du graphe dans la page."""
+    return ("<script>(function(){var c=" + json.dumps(camera) + ";"
+            "function fit(){var el=document.getElementById('mynetwork');"
+            "if(!el||typeof network==='undefined'||!el.clientWidth||!el.clientHeight){return setTimeout(fit,50);}"
+            "var s=Math.min(el.clientWidth/c.w,el.clientHeight/c.h);"
+            "network.moveTo({position:{x:c.x,y:c.y},scale:s,animation:false});}"
+            "fit();window.addEventListener('load',fit);window.addEventListener('resize',fit);})();</script>")
+
+
 def visible_nodes(focus: set[str], seen: dict[str, int], as_of_ms: int) -> set[str]:
     return {a for a in focus if seen.get(a, as_of_ms + 1) <= as_of_ms}
 
 
 def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: set[str],
-                 layout: dict[str, tuple[float, float]]) -> None:
+                 layout: dict[str, tuple[float, float]], core: set[str] | None = None,
+                 camera: dict[str, float] | None = None) -> None:
     try:
         from pyvis.network import Network
     except ImportError:
@@ -440,7 +493,7 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
         return
     import streamlit.components.v1 as components
 
-    net = Network(height="640px", width="100%", directed=True, bgcolor=BACKGROUND,
+    net = Network(height="520px", width="100%", directed=True, bgcolor=BACKGROUND,
                   font_color="#e8e6e3", cdn_resources="in_line")
     for address in sorted(visible):
         state = node_state(frame, address)
@@ -454,9 +507,10 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
         net.add_node(address, label=node_label(frame, address), title=tooltip, x=x, y=y,
                      color=NODE_STATUSES[status], size=NODE_SIZES[status], shape="dot",
                      borderWidth=2 if status != "LEGIT" else 1,
-                     font={"size": 26, "color": "#ffffff", "strokeWidth": 3, "strokeColor": BACKGROUND})
+                     font={"size": 30, "color": "#ffffff", "strokeWidth": 3, "strokeColor": BACKGROUND})
     for (a, b), e in edges.items():
-        if a in visible and b in visible:
+        # Entre deux adresses de bruit de fond, une arête n'apprend rien : elle ne fait qu'encombrer.
+        if a in visible and b in visible and (core is None or a in core or b in core):
             flagged = node_state(frame, a)["status"] != "LEGIT" and node_state(frame, b)["status"] != "LEGIT"
             net.add_edge(a, b, title=f"{kas(e['amount_sompi']):,.2f} KAS · {e['tx_count']} tx",
                          color="#b8463c" if flagged else "#2b2f36", width=2 if flagged else 1,
@@ -465,10 +519,155 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
     # sinon les nœuds bougent d'une image à l'autre.
     net.set_options(GRAPH_OPTIONS)
     html = strip_external_assets(net.generate_html())
+    if camera is not None:
+        html = html.replace("</body>", camera_script(camera) + "</body>", 1)
     if hasattr(st, "iframe"):
-        st.iframe(html, height=660)
+        st.iframe(html, height=540)
     else:
-        components.html(html, height=660, scrolling=False)
+        components.html(html, height=540, scrolling=False)
+
+
+TRAIL_MAX_HOPS = 3  # même profondeur que le moteur de contamination
+
+
+def relative_time(ms: int) -> str:
+    """Temps écoulé depuis le début de la dispersion, lisible à l'oral : +0,3 s, +4 h 00 min 01,2 s."""
+    hours, rest = divmod(ms, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    seconds = f"{rest / 1000:.1f}".replace(".", ",")
+    if hours:
+        return f"+{hours} h {minutes:02d} min {seconds} s"
+    if minutes:
+        return f"+{minutes} min {seconds} s"
+    return f"+{seconds} s"
+
+
+def cell_transactions(txs: list[dict], frame: dict, cluster: dict) -> list[dict]:
+    """Relevé chronologique de la cellule jusqu'à l'instant de l'image : dispersion, réveils,
+    puis les sauts suivants de l'argent (3 au plus), comme dans un outil d'enquête.
+
+    Le chemin est suivi par les transactions (qui dépense l'argent d'une adresse déjà sur le chemin),
+    pas par le champ `label`. La colonne « Sale » reprend la contamination calculée par le moteur.
+    """
+    fanout_ids = set(cluster["fanout_tx_ids"])
+    fanout = [t for t in txs if t["tx_id"] in fanout_ids]
+    if not fanout:
+        return []
+    start = min(t["block_time_ms"] for t in fanout)
+    ghosts, as_of = set(cluster["ghost_addresses"]), frame["meta"]["as_of_ms"]
+    roles = {cluster["source_address"]: "source", **{g: "fantôme" for g in ghosts},
+             **{c: "collecteur" for c in cluster["collectors"]}}
+    hop = dict.fromkeys(ghosts, 0)
+
+    def who(addresses: list[str]) -> str:
+        if len(set(addresses)) > 1:
+            kinds = {roles.get(a, "adresse") for a in addresses}
+            return f"{len(set(addresses))} {kinds.pop() + 's' if len(kinds) == 1 else 'adresses'}"
+        a = addresses[0]
+        return f"{roles[a]} {short_address(a)}" if a in roles else short_address(a)
+
+    rows = []
+    for t in sorted(txs, key=lambda t: (t["block_time_ms"], t["tx_id"])):
+        if t["block_time_ms"] > as_of:
+            break
+        senders = sorted({i["address"] for i in t["inputs"]})
+        paid = [o for o in t["outputs"] if o["address"] not in senders]  # sans la monnaie
+        if t["tx_id"] in fanout_ids:
+            step = "Dispersion"
+        else:
+            on_trail = [hop[a] for a in senders if a in hop and hop[a] < TRAIL_MAX_HOPS]
+            if not on_trail or not paid:
+                continue
+            step = "Réveil" if any(a in ghosts for a in senders) else "Propagation"
+            for o in paid:
+                hop[o["address"]] = min(hop.get(o["address"], TRAIL_MAX_HOPS), min(on_trail) + 1)
+        receivers = [o["address"] for o in paid]
+        taint = [frame["taint"][a]["taint_pct"] for a in receivers if a in frame["taint"]]
+        rows.append({
+            "Temps": relative_time(t["block_time_ms"] - start),
+            "Bloc": t["daa_score"],
+            "Étape": step,
+            "Transaction": t["tx_id"][:10] + "…",
+            "De": who(senders),
+            "Vers": who(receivers),
+            "KAS": round(kas(sum(o["amount_sompi"] for o in paid)), 2),
+            "Sale": f"{max(taint):.0f} %" if taint else "",
+        })
+    return rows
+
+
+# Niveaux de sévérité des outils de surveillance des transactions (ex. Chainalysis KYT).
+SEVERITIES = ((80, "Sévère"), (60, "Haute"), (35, "Moyenne"), (0, "Basse"))
+ALERT_RULES = {
+    "FANOUT_DETECTED": "Dispersion suspecte : au moins 15 adresses neuves payées en moins de 2 s",
+    "DORMANT": "Groupe en sommeil : aucune dépense depuis au moins 30 min",
+    "CRITICAL_SLEEPER_CELL": "Réveil synchronisé : le groupe dépense en moins de 3 s",
+    "CLEARED": "Réveils étalés : comportement de clients, groupe disculpé",
+}
+# Décisions possibles de l'analyste, comme dans un processus de tri des alertes AML.
+DECISIONS = ("Faux positif", "Surveiller", "Bloquer le retrait", "Escalader en SAR")
+
+
+def severity(risk_score: float) -> str:
+    return next(label for floor, label in SEVERITIES if risk_score >= floor)
+
+
+def case_journal(txs: list[dict], frames: dict[str, dict], current: str) -> list[tuple[str, str]]:
+    """Journal d'enquête jusqu'à l'image courante : (temps depuis la dispersion, événement).
+
+    Chaque ligne vient des mesures du moteur ou du relevé des transactions : rien n'est écrit à la main.
+    """
+    cell = story_cluster(frames)
+    frame = frames[current]
+    if cell is None:
+        return [("—", "Surveillance en cours : aucune dispersion suspecte dans ce trafic.")]
+    rows = cell_transactions(txs, frame, cell)
+    if not rows:
+        return []
+    start = min(t["block_time_ms"] for t in txs if t["tx_id"] in set(cell["fanout_tx_ids"]))
+    as_of = frame["meta"]["as_of_ms"] - start
+    end = cell["fanout_duration_ms"]
+    events = [(0, f"Dispersion repérée : {cell['ghost_count']} adresses neuves mises sous surveillance.")]
+    if as_of >= end + 30 * 60_000:
+        events.append((end + 30 * 60_000, "Sommeil confirmé : aucune adresse n'a dépensé depuis 30 min."))
+    wakes = [r for r in rows if r["Étape"] == "Réveil"]
+    if len(wakes) >= 0.8 * cell["ghost_count"] and cell["wake_sigma_ms"] is not None:
+        events.append((end + cell["hibernation_ms"],
+                       f"Alerte : {len(wakes)} adresses se réveillent en {format_duration(cell['wake_window_ms'])} "
+                       f"(écart-type {format_duration(cell['wake_sigma_ms'])})."))
+    hops = [r for r in rows if r["Étape"] == "Propagation"]
+    if hops:
+        events.append((None, f"Argent suivi : {len(hops)} transactions après le réveil, jusqu'à {hops[-1]['Vers']}."))
+    return [(relative_time(t) if t is not None else hops[-1]["Temps"], text) for t, text in events]
+
+
+def story_cluster(frames: dict[str, dict]) -> dict | None:
+    """Le groupe que raconte la démo : le plus risqué à la dernière phase, hors groupes disculpés."""
+    final = [c for c in frames[CHECKPOINTS[-1]]["clusters"] if c["status"] != "CLEARED"]
+    return max(final, key=lambda c: c["risk_score"]) if final else None
+
+
+def phase_guide(frames: dict[str, dict], current: str) -> str:
+    """Une phrase par étape : ce qui se passe, et ce qu'il faut regarder à l'écran."""
+    c = story_cluster(frames)
+    if c is None:
+        return ("Aucune cellule dormante dans ce trafic : c'est le résultat attendu sur du trafic réel "
+                "sans attaque. Rien ne doit passer en rouge.")
+    window = c["wake_window_ms"]
+    exits = frames[CHECKPOINTS[-1]]["clusters"]
+    worst = max((e["taint_pct"] for x in exits for e in x["exit_taint"]), default=None)
+    return {
+        "T0": (f"Une adresse paie {c['ghost_count']} adresses neuves en {format_duration(c['fanout_duration_ms'])}, "
+               "montants tous différents. À regarder : les points jaunes. Rien n'est encore suspect. "
+               "Cliquez sur Suivant."),
+        "T1": (f"{format_duration(c['hibernation_ms'] // 2)} plus tard, aucune n'a dépensé : elles passent en orange. "
+               "Le moteur les surveille, sans accuser."),
+        "T2": ((f"Elles dépensent toutes en {format_duration(window)} : " if window else "Elles se réveillent ensemble : ")
+               + "le rouge, c'est la preuve. À regarder : la note de risque, à droite."),
+        "T3": ("L'argent est suivi sur 3 sauts : en violet, avec la part sale"
+               + (f" (jusqu'à {worst:.0f} %)" if worst is not None else "")
+               + ". À faire : ouvrir le rapport et exporter le SAR, à droite."),
+    }[current]
 
 
 def phase_strip(frames: dict[str, dict], current: str) -> str:
@@ -485,6 +684,34 @@ def phase_strip(frames: dict[str, dict], current: str) -> str:
         cells.append(f'<div class="sd-phase {state}" style="border-top-color:{border}">'
                      f'<b>{name} · {title}</b><span class="sd-mono">{when}</span></div>')
     return f'<div class="sd-phases">{"".join(cells)}</div>'
+
+
+def render_ledger(st, txs: list[dict], frame: dict, cluster: dict | None) -> None:
+    """Onglet Transactions : le relevé de la cellule, à l'instant de l'image."""
+    import pandas as pd
+
+    rows = cell_transactions(txs, frame, cluster) if cluster else []
+    if not rows:
+        st.info("Aucune transaction de cellule à cet instant.")
+        return
+    counts = {step: sum(r["Étape"] == step for r in rows) for step in ("Dispersion", "Réveil", "Propagation")}
+    st.caption(" · ".join(f"{n} {step.lower()}" for step, n in counts.items() if n)
+               + " — temps comptés depuis le début de la dispersion")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, height=470,
+                 column_config={"KAS": st.column_config.NumberColumn(format="%.2f"),
+                                "Bloc": st.column_config.NumberColumn(format="%d")},
+                 **full_width())
+
+
+def render_journal(st, txs: list[dict], frames: dict[str, dict], current: str) -> None:
+    """Onglet Journal : la chronologie de l'enquête, puis la décision de l'analyste."""
+    lines = "".join(f'<div class="sd-log"><span class="sd-mono">{when}</span><span>{text}</span></div>'
+                    for when, text in case_journal(txs, frames, current))
+    cell = story_cluster(frames)
+    decision = st.session_state.get(f"decision_{cell['cluster_id']}") if cell else None
+    if decision:
+        lines += f'<div class="sd-log"><span class="sd-mono">analyste</span><span>Décision : {decision}.</span></div>'
+    st.markdown(lines or "Aucun événement à cet instant.", unsafe_allow_html=True)
 
 
 def render_cluster_panel(st, frame: dict) -> None:
@@ -504,8 +731,10 @@ def render_cluster_panel(st, frame: dict) -> None:
     label = CLUSTER_LABELS.get(cluster["status"], cluster["status"])
     risk = min(100.0, max(0.0, cluster["risk_score"]))
     st.markdown(
-        f'<div class="sd-verdict"><span style="color:{color}">{label}</span>'
-        f'<span class="sd-mono">{cluster["cluster_id"]}</span></div>'
+        f'<div class="sd-alert-id"><span class="sd-mono">ALR-{cluster["cluster_id"]}</span>'
+        f'<span>Sévérité <b>{severity(risk)}</b> · {"Ouverte" if cluster["status"] != "CLEARED" else "Close"}</span></div>'
+        f'<div class="sd-verdict"><span style="color:{color}">{label}</span></div>'
+        f'<div class="sd-rule">{ALERT_RULES.get(cluster["status"], "")}</div>'
         f'<div class="sd-risk"><div class="sd-risk-top"><span>Note de risque</span>'
         f'<span><span class="sd-num">{risk:.0f}</span> / 100</span></div>'
         f'<div class="sd-bar"><div style="width:{risk:.0f}%;background:{color}"></div></div></div>',
@@ -534,6 +763,9 @@ def render_cluster_panel(st, frame: dict) -> None:
                                         "tainted_kas": "KAS contaminés"}),
                      hide_index=True, **full_width())
 
+    if cluster["status"] != "CLEARED":
+        st.segmented_control("Décision de l'analyste", DECISIONS, key=f"decision_{cluster['cluster_id']}",
+                             help="L'outil alerte, l'analyste décide. Un faux positif se classe ici, sans conséquence.")
     d1, d2 = st.columns(2)
     d1.download_button("SAR en JSON", json.dumps(sar, indent=2, ensure_ascii=False),
                        file_name=f"{sar.get('report_id', cluster['cluster_id'])}.json",
@@ -546,10 +778,15 @@ def render_cluster_panel(st, frame: dict) -> None:
 def main() -> None:
     import streamlit as st
 
-    st.set_page_config(page_title="SilentDAG", page_icon=":material/hub:", layout="wide")
+    st.set_page_config(page_title="SilentDAG", page_icon=":material/hub:", layout="wide",
+                       initial_sidebar_state="collapsed")  # le guide sous la frise suffit pour démarrer
     st.markdown(CSS, unsafe_allow_html=True)
 
     with st.sidebar:
+        st.markdown("#### Comment tester")
+        st.markdown("1. **Suivant** pour avancer d'une étape, ou **Lecture** pour tout dérouler.\n"
+                    "2. Lire la phrase sous la frise : elle dit quoi regarder.\n"
+                    "3. Survoler un nœud pour son détail ; à la fin, exporter le SAR.")
         st.markdown("#### Réglages")
         network, use_live = "mainnet", False
         if ENGINE_LIVE:
@@ -569,10 +806,7 @@ def main() -> None:
     if data_error:
         st.sidebar.warning(f"Moteur réel indisponible ({data_error}) : démo sur les fixtures.")
 
-    st.markdown(
-        '<div class="sd-head"><div><div class="sd-title">SilentDAG</div>'
-        '<div class="sd-sub">Cellules dormantes sur le BlockDAG Kaspa.</div></div></div>',
-        unsafe_allow_html=True)
+    head = st.empty()  # rempli une fois l'image connue : le bloc affiché suit le Time-Lapse
 
     labels = [CHECKPOINT_LABELS[c] for c in CHECKPOINTS]
     st.session_state.setdefault("frame_label", labels[0])
@@ -582,22 +816,41 @@ def main() -> None:
     if "next_frame_label" in st.session_state:
         st.session_state.frame_label = st.session_state.pop("next_frame_label")
 
+    def step(delta: int) -> None:  # callback : exécuté avant la création des widgets
+        st.session_state.playing = False
+        index = labels.index(st.session_state.frame_label) + delta
+        st.session_state.frame_label = labels[min(max(index, 0), len(labels) - 1)]
+
     def toggle_playback() -> None:  # callback : exécuté avant la création des widgets
         st.session_state.playing = not st.session_state.playing
         if st.session_state.playing and st.session_state.frame_label == labels[-1]:
             st.session_state.frame_label = labels[0]
 
-    play_col, slider_col = st.columns([1, 7])
+    position = labels.index(st.session_state.frame_label)
+    play_col, prev_col, next_col, slider_col = st.columns([1, 1, 1, 5])
     with play_col:
-        st.write("")
         st.button("Pause" if st.session_state.playing else "Lecture",
                   on_click=toggle_playback, **full_width())
+    with prev_col:
+        st.button("← Précédent", on_click=step, args=(-1,), disabled=position == 0, **full_width())
+    with next_col:
+        st.button("Suivant →", on_click=step, args=(1,), disabled=position == len(labels) - 1, **full_width())
     with slider_col:
         current = st.select_slider("Instant observé", options=labels, key="frame_label",
                                    label_visibility="collapsed")
 
     name = CHECKPOINTS[labels.index(current)]
+    frame_time = frames[name]["meta"]["as_of_ms"]
+    head.markdown(
+        '<div class="sd-head"><div><div class="sd-title">SilentDAG</div>'
+        '<div class="sd-sub">Surveillance des cellules dormantes sur le BlockDAG Kaspa.</div></div>'
+        f'<div class="sd-live"><span class="sd-pulse"></span>En surveillance · {network} · bloc '
+        f'<span class="sd-mono">{format_int(max(t["daa_score"] for t in txs if t["block_time_ms"] <= frame_time))}</span>'
+        ' · 10 blocs/s</div></div>', unsafe_allow_html=True)
     st.markdown(phase_strip(frames, name), unsafe_allow_html=True)
+    st.markdown(f'<div class="sd-guide" style="border-left-color:{CHECKPOINT_COLORS[name]}">'
+                f'<b>Étape {CHECKPOINTS.index(name) + 1} sur {len(CHECKPOINTS)}</b>'
+                f'{phase_guide(frames, name)}</div>', unsafe_allow_html=True)
     frame = frames[name]
     previous = frames[CHECKPOINTS[max(0, labels.index(current) - 1)]]
     meta, prev_meta = frame["meta"], previous["meta"]
@@ -609,11 +862,19 @@ def main() -> None:
 
     graph_col, panel_col = st.columns([3, 2], gap="large")
     with graph_col:
-        legend = "".join(f'<span style="color:{color}">{STATUS_LABELS[s]}</span>'
-                         for s, color in NODE_STATUSES.items())
-        st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
-        visible = visible_nodes(focus, seen, meta["as_of_ms"])
-        render_graph(st, frame, cached_edges(source, meta["as_of_ms"]), visible, layout)
+        graph_tab, ledger_tab, journal_tab = st.tabs(["Graphe", "Transactions", "Journal"])
+        with graph_tab:
+            legend = "".join(f'<span style="color:{color}">{STATUS_LABELS[s]}</span>'
+                             for s, color in NODE_STATUSES.items())
+            st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
+            visible = visible_nodes(focus, seen, meta["as_of_ms"])
+            frame_edges = cached_edges(source, meta["as_of_ms"])
+            signalled = signalled_nodes(frames) & focus
+            render_graph(st, frame, frame_edges, visible, layout, signalled, graph_camera(layout, signalled))
+        with ledger_tab:
+            render_ledger(st, txs, frame, story_cluster(frames))
+        with journal_tab:
+            render_journal(st, txs, frames, name)
     with panel_col:
         render_cluster_panel(st, frame)
 
