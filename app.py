@@ -228,6 +228,85 @@ def compute_layout(nodes: set[str], edges: dict[tuple[str, str], dict],
     return positions
 
 
+FLOW_COLUMNS = ("Source", "Fantômes", "Collecteurs", "Sorties · saut 2", "Sorties · saut 3")
+FLOW_GAP_X = 420
+HEADER_PREFIX = "§"   # nœuds texte : titres de colonnes du graphe en flux
+
+
+def flow_layout(frames: dict[str, dict], focus: set[str],
+                edges: dict[tuple[str, str], dict] | None = None) -> dict[str, tuple[float, float]]:
+    """Graphe en flux, de gauche à droite : source -> fantômes -> collecteurs -> sorties.
+
+    Le cluster le plus risqué occupe une colonne par rôle ; les autres clusters (ex. un leurre
+    écarté) prennent une bande plus bas, le bruit de fond une grille encore en dessous.
+    Positions fixes pour tout le Time-Lapse. Les clés `§…` sont les titres de colonnes.
+    """
+    final = frames[CHECKPOINTS[-1]]
+    clusters = sorted(final["clusters"], key=lambda c: -c["risk_score"])
+    positions: dict[str, tuple[float, float]] = {}
+    x0 = -2 * FLOW_GAP_X
+
+    def column(addresses: list[str], col: int, y_center: float, spacing: float) -> None:
+        todo = [a for a in addresses if a in focus and a not in positions]
+        for k, address in enumerate(todo):
+            positions[address] = (x0 + col * FLOW_GAP_X, y_center + (k - (len(todo) - 1) / 2) * spacing)
+
+    bottom = 0.0
+    for rank, cluster in enumerate(clusters):
+        y_center = 0.0 if rank == 0 else bottom + 260 + 20 * len(cluster["ghost_addresses"])
+        spacing = 42 if rank == 0 else 30
+        column([cluster["source_address"]], 0, y_center, 0)
+        column(sorted(cluster["ghost_addresses"]), 1, y_center, spacing)
+        column(sorted(cluster["collectors"]), 2, y_center, 160)
+        exits = sorted(cluster["exit_taint"], key=lambda e: (e["hop"], e["address"]))
+        for hop in (2, 3):
+            column([e["address"] for e in exits if e["hop"] == hop], 1 + hop, y_center, 180)
+        if rank == 0:
+            top = y_center - (len(cluster["ghost_addresses"]) - 1) / 2 * spacing - 90
+            for col, title in enumerate(FLOW_COLUMNS):
+                positions[f"{HEADER_PREFIX}{title}"] = (x0 + col * FLOW_GAP_X, top)
+        bottom = max([y for a, (x, y) in positions.items() if not a.startswith(HEADER_PREFIX)], default=0.0)
+
+    # Relais : adresse vidée, entre deux maillons de la cellule. Elle n'a plus de solde contaminé,
+    # mais sans elle la chaîne collecteur -> sortie serait coupée à l'écran.
+    cell = {a for a in positions if not a.startswith(HEADER_PREFIX)}
+    for address in sorted(focus - positions.keys()) if edges else ():
+        before = [a for a, b in edges if b == address and a in cell]
+        after = [b for a, b in edges if a == address and b in cell]
+        if before and after:
+            col = min(round((positions[a][0] - x0) / FLOW_GAP_X) for a in before) + 1
+            positions[address] = (x0 + col * FLOW_GAP_X, sum(positions[b][1] for b in after) / len(after) + 90)
+
+    # Adresses contaminées hors des sorties listées, puis bruit de fond : grilles sous le flux.
+    hops = {a: info["hop"] for a, info in final["taint"].items()}
+    for hop in sorted({h for a, h in hops.items() if a in focus and a not in positions}):
+        column(sorted(a for a, h in hops.items() if h == hop), min(1 + max(hop, 1), len(FLOW_COLUMNS) - 1),
+               bottom + 200, 70)
+    rest = sorted(focus - positions.keys())
+    per_row = 18
+    for k, address in enumerate(rest):
+        row, col = divmod(k, per_row)
+        positions[address] = (x0 - 80 + col * (4 * FLOW_GAP_X + 160) / (per_row - 1), bottom + 420 + row * 70)
+    return positions
+
+
+def wake_blocks(txs: list[dict], ghosts: list[str]) -> list[int]:
+    """Nombre de fantômes réveillés dans chaque bloc Kaspa de 100 ms, depuis le premier réveil."""
+    remaining, times = set(ghosts), []
+    for tx in txs:
+        spenders = remaining & {i["address"] for i in tx["inputs"]}
+        if spenders:
+            times += [tx["block_time_ms"]] * len(spenders)
+            remaining -= spenders
+    if not times:
+        return []
+    first = min(times)
+    counts = [0] * ((max(times) - first) // BLOCK_INTERVAL_MS + 1)
+    for t_ms in times:
+        counts[(t_ms - first) // BLOCK_INTERVAL_MS] += 1
+    return counts
+
+
 def core_nodes(frames: dict[str, dict], focus: set[str], edges: dict[tuple[str, str], dict]) -> set[str]:
     """Adresses signalées à un instant quelconque : elles occupent le centre du graphe.
 
@@ -256,6 +335,8 @@ def node_label(frame: dict, address: str) -> str:
         return f"{state['taint_pct']:.1f} %"
     if any(c["source_address"] == address for c in frame["clusters"]):
         return "source"
+    if any(address in c["collectors"] for c in frame["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL"):
+        return "collecteur"
     return " "  # pyvis afficherait l'adresse complète si le libellé était vide
 
 
@@ -442,27 +523,51 @@ def render_graph(st, frame: dict, edges: dict[tuple[str, str], dict], visible: s
 
     net = Network(height="640px", width="100%", directed=True, bgcolor=BACKGROUND,
                   font_color="#e8e6e3", cdn_resources="in_line")
+    # Un collecteur vidé n'a plus de solde contaminé, donc plus de statut : il reste pourtant un
+    # maillon de la cellule et s'affiche comme tel.
+    collectors = {a for c in frame["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL" for a in c["collectors"]}
+
+    def base_status(address: str) -> str:
+        status = node_state(frame, address)["status"]
+        return "CRITICAL_SLEEPER_CELL" if status == "LEGIT" and address in collectors else status
+
+    # Relais : adresse déjà vidée, entre deux maillons signalés (ex. dépôt qui a tout renvoyé).
+    relays = {n for n in visible if base_status(n) == "LEGIT"
+              and any(b == n and a in visible and base_status(a) != "LEGIT" for a, b in edges)
+              and any(a == n and b in visible and base_status(b) != "LEGIT" for a, b in edges)}
+
+    def status_of(address: str) -> str:
+        return "TAINTED" if address in relays else base_status(address)
+
     for address in sorted(visible):
         state = node_state(frame, address)
-        status = state["status"]
+        status = status_of(address)
         x, y = layout.get(address, (0.0, 0.0))
         tooltip = f"{address}\nStatut : {STATUS_LABELS[status]}"
         if state.get("cluster_id"):
             tooltip += f"\nCluster : {state['cluster_id']}"
         if status == "TAINTED":
             tooltip += f"\nContamination : {state['taint_pct']:.2f} %"
-        net.add_node(address, label=node_label(frame, address), title=tooltip, x=x, y=y,
+        net.add_node(address, label="relais" if address in relays else node_label(frame, address),
+                     title=tooltip, x=x, y=y,
                      color=NODE_STATUSES[status], size=NODE_SIZES[status], shape="dot",
                      borderWidth=2 if status != "LEGIT" else 1,
                      font={"size": 26, "color": "#ffffff", "strokeWidth": 3, "strokeColor": BACKGROUND})
     for (a, b), e in edges.items():
         if a in visible and b in visible:
-            flagged = node_state(frame, a)["status"] != "LEGIT" and node_state(frame, b)["status"] != "LEGIT"
+            legit_a, legit_b = status_of(a) == "LEGIT", status_of(b) == "LEGIT"
+            if legit_a != legit_b:
+                continue  # arête cellule <-> bruit de fond : traverserait tout le graphe en flux
+            flagged = not legit_a
             net.add_edge(a, b, title=f"{kas(e['amount_sompi']):,.2f} KAS · {e['tx_count']} tx",
                          color="#b8463c" if flagged else "#2b2f36", width=2 if flagged else 1,
                          arrows="to")
     # set_options remplace TOUTES les options pyvis : la physique doit être coupée ici,
     # sinon les nœuds bougent d'une image à l'autre.
+    for key, (x, y) in layout.items():  # titres de colonnes du graphe en flux
+        if key.startswith(HEADER_PREFIX):
+            net.add_node(key, label=key[len(HEADER_PREFIX):], shape="text", x=x, y=y, title=" ",
+                         font={"size": 30, "color": "#9aa0a6", "face": "monospace"})
     net.set_options(GRAPH_OPTIONS)
     html = strip_external_assets(net.generate_html())
     if hasattr(st, "iframe"):
@@ -675,6 +780,20 @@ def main() -> None:
         st.markdown(f'<div class="sd-legend">{legend}</div>', unsafe_allow_html=True)
         visible = visible_nodes(focus, seen, meta["as_of_ms"])
         render_graph(st, frame, cached_edges(source, meta["as_of_ms"]), visible, layout)
+        critical = [c for c in frame["clusters"] if c["status"] == "CRITICAL_SLEEPER_CELL"]
+        if critical:
+            cell = max(critical, key=lambda c: c["risk_score"])
+            counts = wake_blocks(txs, cell["ghost_addresses"])
+            if counts:
+                import pandas as pd
+
+                st.markdown(f"**Réveil bloc par bloc** · {sum(counts)} fantômes sur {len(counts)} blocs Kaspa "
+                            f"de 100 ms ({len(counts) * BLOCK_INTERVAL_MS / 1000:.1f} s)")
+                st.bar_chart(pd.DataFrame({"fantômes réveillés": counts},
+                                          index=[f"+{k}" for k in range(len(counts))]),
+                             height=160, color=NODE_STATUSES["CRITICAL_SLEEPER_CELL"])
+                st.caption(f"Sur Ethereum (un bloc toutes les 12 s), ces {sum(counts)} réveils tomberaient dans "
+                           f"un seul bloc : l'écart-type de {cell['wake_sigma_ms']:.0f} ms ne serait pas mesurable.")
     with panel_col:
         render_cluster_panel(st, frame)
 
@@ -734,8 +853,7 @@ def cached_focus(source: str, sample: int) -> set[str]:
 @_cache()
 def cached_layout(source: str, sample: int) -> dict[str, tuple[float, float]]:
     txs, frames, _ = load_data(source)
-    focus, edges = cached_focus(source, sample), build_edges(txs)
-    return compute_layout(focus, edges, core_nodes(frames, focus, edges))
+    return flow_layout(frames, cached_focus(source, sample), build_edges(txs))
 
 
 @_cache()

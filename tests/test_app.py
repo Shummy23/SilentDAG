@@ -254,6 +254,23 @@ def test_live_window_keeps_only_the_last_minute():
     assert [tx["tx_id"] for tx in state["txs"]] == ["new"] and state["tip"] == 10
 
 
+def test_flow_layout_puts_each_role_in_its_column():
+    txs, f = app.load_fixture_transactions(), frames()
+    focus = app.select_focus_nodes(txs, f, sample=20)
+    layout = app.flow_layout(f, focus)
+    assert focus <= set(layout)
+    cell = max(f["T3"]["clusters"], key=lambda c: c["risk_score"])
+    x = lambda a: layout[a][0]
+    assert x(cell["source_address"]) < x(cell["ghost_addresses"][0]) < x(cell["collectors"][0])
+    assert layout == app.flow_layout(f, focus)  # positions fixes
+
+
+def test_wake_blocks_counts_ghosts_per_100ms_block():
+    tx = lambda t, a: {"block_time_ms": t, "inputs": [{"address": a, "amount_sompi": 1}], "outputs": []}
+    assert app.wake_blocks([tx(1000, "g1"), tx(1050, "g2"), tx(1300, "g3"), tx(9000, "g1")],
+                           ["g1", "g2", "g3"]) == [2, 0, 0, 1]
+
+
 if __name__ == "__main__":
     import pytest
 
